@@ -6,6 +6,7 @@ package fga
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -266,6 +267,10 @@ func (f *tupleServer) Write(_ context.Context, req client.ClientWriteRequest, _ 
 		f.tuples[client.ClientTupleKey{User: w.User, Relation: w.Relation, Object: w.Object}] = true
 	}
 	return &client.ClientWriteResponse{}, nil
+}
+
+func (f *tupleServer) BatchCheck(context.Context, client.ClientBatchCheckRequest, client.BatchCheckOptions) (*openfga.BatchCheckResponse, error) {
+	return nil, errors.New("tupleServer does not answer checks")
 }
 
 func (f *tupleServer) writers() []string {

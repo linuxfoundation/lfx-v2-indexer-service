@@ -353,6 +353,25 @@ func TestLoadConfig_IndexerIndexDefaults(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 }
 
+func TestLoadConfig_AccessCheckEnabled(t *testing.T) {
+	// Anything but an explicit true must leave access checks off, so a typo in
+	// the deployment values cannot start answering authorization requests.
+	tests := map[string]bool{
+		"":      false,
+		"false": false,
+		"yes!":  false,
+		"true":  true,
+	}
+	for value, want := range tests {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("ACCESS_CHECK_ENABLED", value)
+			cfg, err := LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg.AccessCheck.Enabled)
+		})
+	}
+}
+
 func TestLoadConfig_NegativeRequestTimeoutIsRejected(t *testing.T) {
 	t.Setenv("INDEXER_REQUEST_TIMEOUT", "-1s")
 

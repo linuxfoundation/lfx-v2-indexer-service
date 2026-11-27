@@ -33,6 +33,20 @@ const (
 	AllIndexerIndexSubjects = IndexerIndexPrefix + ">"
 )
 
+// Access-check subjects, answered today by lfx-v2-fga-sync. Callers already
+// send to these names, so they must not change while either service answers.
+const (
+	AccessCheckSubject = "lfx.access_check.request"
+	ReadTuplesSubject  = "lfx.access_check.read_tuples"
+	// AccessCheckQueue is fga-sync's queue group. Joining it makes NATS
+	// deliver each request to exactly one of the two services; any other
+	// group name would deliver it to both.
+	AccessCheckQueue = "lfx.fga-sync.queue"
+	// AccessCheckConcurrency matches fga-sync's per-pod handler limit, shared
+	// by both subjects, so OpenFGA sees the same per-pod load from either.
+	AccessCheckConcurrency = 16
+)
+
 // MessageAction represents the type of indexing operation to perform.
 type MessageAction string
 

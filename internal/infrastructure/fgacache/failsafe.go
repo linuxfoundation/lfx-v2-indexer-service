@@ -14,9 +14,10 @@ import (
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/domain/contracts"
 )
 
-// maxConcurrentOps matches lfx-v2-fga-sync's cacheOpConcurrency
-// (2 * cacheLookupConcurrency): the cache store is single-node, so every
-// replica's traffic lands on one server.
+// maxConcurrentOps bounds concurrent calls, at lfx-v2-fga-sync's
+// cacheOpConcurrency (2 * cacheLookupConcurrency): the cache store is
+// single-node, so every replica's traffic lands on one server. A call can
+// fan out; the NATS KV store bounds those operations itself.
 const maxConcurrentOps = 128
 
 // errRepairPending means a possibly revoked result could not be hidden. The

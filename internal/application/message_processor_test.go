@@ -48,6 +48,11 @@ func (m *MockMessagingRepository) QueueSubscribeWithReply(ctx context.Context, s
 	return args.Error(0)
 }
 
+func (m *MockMessagingRepository) QueueSubscribeWithReplyLimit(ctx context.Context, queue string, subs []contracts.ReplySubscription, limit int) error {
+	args := m.Called(ctx, queue, subs, limit)
+	return args.Error(0)
+}
+
 func (m *MockMessagingRepository) QueueSubscribeDispatch(ctx context.Context, subject, queue string, dispatch contracts.DispatchFunc) error {
 	args := m.Called(ctx, subject, queue, dispatch)
 	return args.Error(0)
@@ -429,6 +434,39 @@ func TestMessageProcessor_StartSubscriptions_Success(t *testing.T) {
 	assert.NoError(t, err)
 	mockMessagingRepo.AssertExpectations(t)
 	mockMessagingRepo.AssertNumberOfCalls(t, "QueueSubscribeWithReply", 1)
+}
+
+func TestMessageProcessor_StartSubscriptions_AccessCheckOff(t *testing.T) {
+	mp, mockMessagingRepo, _ := setupTestMessageProcessor()
+	mockMessagingRepo.On("QueueSubscribeWithReply", mock.Anything, constants.AllSubjects, constants.DefaultQueue, mock.Anything).Return(nil)
+
+	require.NoError(t, mp.StartSubscriptions(context.Background()))
+	mockMessagingRepo.AssertNotCalled(t, "QueueSubscribeWithReplyLimit", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestMessageProcessor_StartSubscriptions_AccessCheckOn(t *testing.T) {
+	mp, mockMessagingRepo, _ := setupTestMessageProcessor()
+	check := NewAccessCheckHandler(&fakeChecker{}, nil, setupTestLogger())
+	read := NewReadTuplesHandler(&fakeTupleReader{}, setupTestLogger())
+	mp.ConfigureAccessCheck(check, read)
+	mockMessagingRepo.On("QueueSubscribeWithReply", mock.Anything, constants.AllSubjects, constants.DefaultQueue, mock.Anything).Return(nil)
+	mockMessagingRepo.On("QueueSubscribeWithReplyLimit", mock.Anything, "lfx.fga-sync.queue", []contracts.ReplySubscription{
+		{Subject: "lfx.access_check.request", Handler: check},
+		{Subject: "lfx.access_check.read_tuples", Handler: read},
+	}, 16).Return(nil).Once()
+
+	require.NoError(t, mp.StartSubscriptions(context.Background()))
+	mockMessagingRepo.AssertExpectations(t)
+}
+
+func TestMessageProcessor_StartSubscriptions_AccessCheckError(t *testing.T) {
+	mp, mockMessagingRepo, _ := setupTestMessageProcessor()
+	mp.ConfigureAccessCheck(NewAccessCheckHandler(&fakeChecker{}, nil, setupTestLogger()), NewReadTuplesHandler(&fakeTupleReader{}, setupTestLogger()))
+	mockMessagingRepo.On("QueueSubscribeWithReply", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockMessagingRepo.On("QueueSubscribeWithReplyLimit", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("subscription error"))
+
+	err := mp.StartSubscriptions(context.Background())
+	require.ErrorContains(t, err, "failed to subscribe to access check subjects")
 }
 
 // Test StartSubscriptions with V2 subscription error

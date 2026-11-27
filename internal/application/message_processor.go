@@ -42,6 +42,10 @@ type MessageProcessor struct {
 	// the JetStream path alone.
 	deliverySubject  string
 	deliveryDispatch contracts.DispatchFunc
+	// The access-check subscriptions are optional: fga-sync answers these
+	// subjects until it stops subscribing to them.
+	accessCheckHandler contracts.MessageHandlerWithReply
+	readTuplesHandler  contracts.MessageHandlerWithReply
 }
 
 // SetAuditWorkflow installs the guarded v2 path and the object types for
@@ -99,6 +103,13 @@ func (mp *MessageProcessor) Configure(index, queue, indexingSubject string) {
 func (mp *MessageProcessor) ConfigureDelivery(subject string, dispatch contracts.DispatchFunc) {
 	mp.deliverySubject = subject
 	mp.deliveryDispatch = dispatch
+}
+
+// ConfigureAccessCheck installs the lfx.access_check.request and
+// lfx.access_check.read_tuples handlers.
+func (mp *MessageProcessor) ConfigureAccessCheck(check, readTuples contracts.MessageHandlerWithReply) {
+	mp.accessCheckHandler = check
+	mp.readTuplesHandler = readTuples
 }
 
 // =================
@@ -246,6 +257,10 @@ func (mp *MessageProcessor) StartSubscriptions(ctx context.Context) error {
 		}
 	}
 
+	if err := mp.StartAccessCheckSubscriptions(ctx); err != nil {
+		return err
+	}
+
 	logger.Info("All NATS subscriptions started successfully",
 		"v2_subjects", mp.indexingSubject,
 		"queue", mp.queue)
@@ -269,6 +284,34 @@ func (mp *MessageProcessor) StartDeliverySubscription(ctx context.Context) error
 	logger.Info("Request/reply indexing subscription successful",
 		"subject", mp.deliverySubject,
 		"queue", mp.queue)
+	return nil
+}
+
+// StartAccessCheckSubscriptions joins fga-sync's queue group on both
+// access-check subjects, sharing one worker pool as fga-sync does, so a
+// request is answered by exactly one replica of either service. It does
+// nothing when access checks are not configured.
+func (mp *MessageProcessor) StartAccessCheckSubscriptions(ctx context.Context) error {
+	if mp.accessCheckHandler == nil {
+		return nil
+	}
+	logger := logging.FromContext(ctx, mp.logger)
+	if mp.readTuplesHandler == nil {
+		return fmt.Errorf("access check is configured without a read tuples handler")
+	}
+	subs := []contracts.ReplySubscription{
+		{Subject: constants.AccessCheckSubject, Handler: mp.accessCheckHandler},
+		{Subject: constants.ReadTuplesSubject, Handler: mp.readTuplesHandler},
+	}
+	if err := mp.messagingRepo.QueueSubscribeWithReplyLimit(ctx, constants.AccessCheckQueue, subs, constants.AccessCheckConcurrency); err != nil {
+		logging.LogError(logger, "Failed to subscribe to access check subjects", err,
+			"queue", constants.AccessCheckQueue)
+		return fmt.Errorf("failed to subscribe to access check subjects: %w", err)
+	}
+	logger.Info("Access check subscriptions successful",
+		"subjects", []string{constants.AccessCheckSubject, constants.ReadTuplesSubject},
+		"queue", constants.AccessCheckQueue,
+		"concurrency", constants.AccessCheckConcurrency)
 	return nil
 }
 

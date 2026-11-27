@@ -41,15 +41,23 @@ const fgaCallTimeout = 8 * time.Second
 
 // AppConfig represents the application configuration
 type AppConfig struct {
-	Server     ServerConfig     `json:"server"`
-	NATS       NATSConfig       `json:"nats"`
-	OpenSearch OpenSearchConfig `json:"opensearch"`
-	JWT        JWTConfig        `json:"jwt"`
-	Logging    LoggingConfig    `json:"logging"`
-	Janitor    JanitorConfig    `json:"janitor"`
-	Health     HealthConfig     `json:"health"`
-	Audit      AuditConfig      `json:"audit"`
-	Cache      CacheConfig      `json:"cache"`
+	Server      ServerConfig      `json:"server"`
+	NATS        NATSConfig        `json:"nats"`
+	OpenSearch  OpenSearchConfig  `json:"opensearch"`
+	JWT         JWTConfig         `json:"jwt"`
+	Logging     LoggingConfig     `json:"logging"`
+	Janitor     JanitorConfig     `json:"janitor"`
+	Health      HealthConfig      `json:"health"`
+	Audit       AuditConfig       `json:"audit"`
+	Cache       CacheConfig       `json:"cache"`
+	AccessCheck AccessCheckConfig `json:"access_check"`
+}
+
+// AccessCheckConfig controls whether this replica answers the access-check
+// subjects. It defaults off: turning it on while fga-sync also subscribes
+// shares the traffic between the two, which is the cutover step.
+type AccessCheckConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // AuditConfig controls opt-in v2 ingestion. Empty policies never grant access.
@@ -227,6 +235,9 @@ func LoadConfig() (*AppConfig, error) {
 			}(),
 		},
 		Cache: loadCacheConfig(),
+		AccessCheck: AccessCheckConfig{
+			Enabled: getEnvBoolWithLogging("ACCESS_CHECK_ENABLED", false, envVarsUsed, defaultsUsed, logger),
+		},
 	}
 
 	// AckWait must exceed the worst-case time a message can spend in flight:

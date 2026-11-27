@@ -71,18 +71,26 @@ func scopedMarkerKeys(relationKeys []string) []string {
 		}
 	}
 	for _, relationKey := range relationKeys {
-		object, rest, _ := strings.Cut(relationKey, "#")
-		_, user, _ := strings.Cut(rest, "@")
-		typ, ok := objectType(object)
-		if !ok {
-			continue
-		}
-		add(TypeMarkerKey(typ))
-		if isConcreteUser(user) {
-			add(UserMarkerKey(typ, user))
+		for _, key := range markerKeysFor(relationKey) {
+			add(key)
 		}
 	}
 	return keys
+}
+
+// markerKeysFor returns the scoped markers fga-sync's lookups honor for one
+// relation key: its object type's, then its type and concrete user's.
+func markerKeysFor(relationKey string) []string {
+	object, rest, _ := strings.Cut(relationKey, "#")
+	_, user, _ := strings.Cut(rest, "@")
+	typ, ok := objectType(object)
+	if !ok {
+		return nil
+	}
+	if isConcreteUser(user) {
+		return []string{TypeMarkerKey(typ), UserMarkerKey(typ, user)}
+	}
+	return []string{TypeMarkerKey(typ)}
 }
 
 // objectType returns the type part of an OpenFGA object, or false when the

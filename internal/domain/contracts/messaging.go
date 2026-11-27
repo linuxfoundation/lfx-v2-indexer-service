@@ -18,6 +18,13 @@ type MessageHandlerWithReply interface {
 	HandleWithReply(ctx context.Context, data []byte, subject string, reply func([]byte) error) error
 }
 
+// ReplySubscription is one subject of a QueueSubscribeWithReplyLimit call
+// and the handler that answers it.
+type ReplySubscription struct {
+	Subject string
+	Handler MessageHandlerWithReply
+}
+
 // DispatchFunc receives each message of a QueueSubscribeDispatch
 // subscription inside the NATS callback, in delivery order. It must call
 // reply exactly once per message, even when the request carried no reply
@@ -46,6 +53,14 @@ type MessagingRepository interface {
 
 	// QueueSubscribeWithReply subscribes to NATS messages with queue group and reply support
 	QueueSubscribeWithReply(ctx context.Context, subject string, queue string, handler MessageHandlerWithReply) error
+
+	// QueueSubscribeWithReplyLimit subscribes each of subs in queue with one
+	// worker pool, limit handlers wide, shared by all of them and separate
+	// from the shared workers. Handlers do not inherit ctx's cancellation,
+	// and draining stops these subscriptions before anything else, so a
+	// replica that is shutting down stops taking requests instead of
+	// failing them.
+	QueueSubscribeWithReplyLimit(ctx context.Context, queue string, subs []ReplySubscription, limit int) error
 
 	// QueueSubscribeDispatch subscribes with a queue group and calls dispatch
 	// synchronously for each message, so the dispatcher sees messages in the

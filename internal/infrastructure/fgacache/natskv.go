@@ -31,6 +31,17 @@ import (
 // time on a path where the store is already failing.
 const repairTimeout = time.Second
 
+// lookupConcurrency matches lfx-v2-fga-sync's cacheLookupConcurrency: the
+// operations in flight for one call. Several hundred serial reads were the
+// main cost of a slow access check there, and serial writes of a large batch
+// outlast the cache timeout, which takes the cache down.
+const lookupConcurrency = 64
+
+// maxKVOps matches lfx-v2-fga-sync's cacheOpConcurrency: the operations in
+// flight for the whole store, whatever the number of concurrent calls. The
+// bucket is single-node, so every replica's traffic lands on one server.
+const maxKVOps = 2 * lookupConcurrency
+
 // natsKVStore is the NATS JetStream KV backend. It binds the bucket lazily,
 // so a missing bucket is reported as an error instead of failing startup.
 type natsKVStore struct {
@@ -51,6 +62,9 @@ type natsKVStore struct {
 	mu sync.RWMutex
 	kv jetstream.KeyValue
 
+	// ops holds a slot for each fanned-out operation in flight.
+	ops chan struct{}
+
 	// repairsPending counts Set calls that could neither remove a possibly
 	// revoked result nor rewrite the marker. While it is non-zero Get fails
 	// and connect rewrites the marker before reporting the store healthy,
@@ -67,7 +81,7 @@ type natsKVStore struct {
 var errSeedOvertaken = errors.New("fga cache seed overtaken by an invalidation")
 
 func newNATSKVStore(js jetstream.JetStream, bucket, modelID string) *natsKVStore {
-	return &natsKVStore{js: js, bucket: bucket, modelID: modelID}
+	return &natsKVStore{js: js, bucket: bucket, modelID: modelID, ops: make(chan struct{}, maxKVOps)}
 }
 
 func (s *natsKVStore) connect(ctx context.Context) error {
@@ -153,6 +167,10 @@ func (s *natsKVStore) invMarker(ctx context.Context, kv jetstream.KeyValue) (con
 	return contracts.NewTimeMarker(entry.Created()).WithRevision(entry.Revision()), nil
 }
 
+// Get honors lfx-v2-fga-sync's scoped markers as its scoped lookups do: an
+// entry is stale when created before the latest of m and the markers for its
+// object type and for its type and user, or when one of those markers cannot
+// be read. Each marker is read once per call.
 func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contracts.InvalidationMarker) (map[string]bool, error) {
 	if s.repairsPending.Load() > 0 {
 		return nil, errRepairPending
@@ -161,16 +179,38 @@ func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contract
 	if err != nil {
 		return nil, err
 	}
+	markers, err := s.readMarkers(ctx, kv, scopedMarkerKeys(relationKeys))
+	if err != nil {
+		return nil, err
+	}
+
+	type entryRead struct {
+		entry jetstream.KeyValueEntry
+		err   error
+	}
+	cutoffs := make([]time.Time, len(relationKeys))
+	reads := make([]entryRead, len(relationKeys))
+	if err := s.each(ctx, len(relationKeys), func(i int) {
+		cutoff, readable := keyCutoff(relationKeys[i], m.Time(), markers)
+		if !readable {
+			return
+		}
+		cutoffs[i] = cutoff
+		entry, err := kv.Get(ctx, CacheKey(relationKeys[i]))
+		if !errors.Is(err, jetstream.ErrKeyNotFound) {
+			reads[i] = entryRead{entry: entry, err: err}
+		}
+	}); err != nil {
+		return nil, err
+	}
+
 	found := make(map[string]bool, len(relationKeys))
-	for _, relationKey := range relationKeys {
-		entry, err := kv.Get(ctx, CacheKey(relationKey))
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue
+	for i, relationKey := range relationKeys {
+		if reads[i].err != nil {
+			return nil, reads[i].err
 		}
-		if err != nil {
-			return nil, err
-		}
-		if m.Time().After(entry.Created()) {
+		entry := reads[i].entry
+		if entry == nil || cutoffs[i].After(entry.Created()) {
 			continue
 		}
 		switch string(entry.Value()) {
@@ -183,12 +223,99 @@ func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contract
 	return found, nil
 }
 
+// markerRead is one scoped marker: its creation time, zero when absent, or
+// failed when it could not be read.
+type markerRead struct {
+	at     time.Time
+	failed bool
+}
+
+func (s *natsKVStore) readMarkers(ctx context.Context, kv jetstream.KeyValue, keys []string) (map[string]markerRead, error) {
+	reads := make([]markerRead, len(keys))
+	if err := s.each(ctx, len(keys), func(i int) {
+		entry, err := kv.Get(ctx, keys[i])
+		switch {
+		case errors.Is(err, jetstream.ErrKeyNotFound):
+		case err != nil:
+			reads[i].failed = true
+		default:
+			reads[i].at = entry.Created()
+		}
+	}); err != nil {
+		return nil, err
+	}
+	markers := make(map[string]markerRead, len(keys))
+	for i, key := range keys {
+		markers[key] = reads[i]
+	}
+	return markers, nil
+}
+
+// keyCutoff returns the latest invalidation that applies to relationKey, or
+// false when one of its markers could not be read.
+func keyCutoff(relationKey string, global time.Time, markers map[string]markerRead) (time.Time, bool) {
+	cutoff := global
+	for _, key := range markerKeysFor(relationKey) {
+		read := markers[key]
+		if read.failed {
+			return time.Time{}, false
+		}
+		if read.at.After(cutoff) {
+			cutoff = read.at
+		}
+	}
+	return cutoff, true
+}
+
+// each calls fn for each index in [0, n), at most lookupConcurrency at a
+// time and within the store's operation budget, and returns when all calls
+// are done. If ctx ends while waiting for the budget, it skips the remaining
+// indexes and returns ctx's error.
+func (s *natsKVStore) each(ctx context.Context, n int, fn func(i int)) error {
+	var skipped atomic.Bool
+	forEachBounded(n, lookupConcurrency, func(i int) {
+		select {
+		case s.ops <- struct{}{}:
+		case <-ctx.Done():
+			skipped.Store(true)
+			return
+		}
+		defer func() { <-s.ops }()
+		fn(i)
+	})
+	if skipped.Load() {
+		return ctx.Err()
+	}
+	return nil
+}
+
+// forEachBounded calls fn for each index in [0, n), at most limit at a time,
+// and returns when all calls are done.
+func forEachBounded(n, limit int, fn func(i int)) {
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := range n {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			fn(i)
+		}()
+	}
+	wg.Wait()
+}
+
 // Set does not keep results computed before an invalidation that landed after
 // m: their creation time alone would make them look fresh. It skips writing
-// when the marker has already moved, and hides what it wrote when the marker
-// moved during the writes. An invalidation landing between the first marker
-// read and the writes leaves the result readable until it is hidden; this is
-// stricter than lfx-v2-fga-sync, which keeps such a result until the TTL.
+// when inv, a scoped marker for the keys, or inv.model has moved since m was
+// read, and hides what it wrote when one moves during the writes. An
+// invalidation landing between the first marker read and the writes leaves
+// the result readable until it is hidden; this is stricter than
+// lfx-v2-fga-sync, which keeps such a result until the TTL. A marker without
+// a start sequence counts every existing scoped marker as moved.
 func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contracts.InvalidationMarker) error {
 	kv, err := s.bound(ctx)
 	if err != nil {
@@ -201,17 +328,49 @@ func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contra
 	if current.Time().After(m.Time()) {
 		return nil
 	}
+	relationKeys := make([]string, 0, len(results))
+	for relationKey := range results {
+		relationKeys = append(relationKeys, relationKey)
+	}
+	markers := scopedMarkerKeys(relationKeys)
+	overtaken, err := s.seedOvertaken(ctx, kv, markers, m.StartSeq())
+	if err != nil {
+		return err
+	}
+	if overtaken {
+		return nil
+	}
 
-	// A Put that fails can still have been stored, so a key is tracked
-	// before it is written.
+	// A Put that fails can still have been stored, so every key counts as
+	// attempted, whether or not its write started.
 	attempted := make([]string, 0, len(results))
-	var writeErr error
+	values := make([][]byte, 0, len(results))
 	for relationKey, allowed := range results {
-		cacheKey := CacheKey(relationKey)
-		attempted = append(attempted, cacheKey)
-		if _, writeErr = kv.Put(ctx, cacheKey, []byte(strconv.FormatBool(allowed))); writeErr != nil {
-			break
+		attempted = append(attempted, CacheKey(relationKey))
+		values = append(values, []byte(strconv.FormatBool(allowed)))
+	}
+	var (
+		writeMu  sync.Mutex
+		writeErr error
+	)
+	failed := func() bool {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeErr != nil
+	}
+	if err := s.each(ctx, len(attempted), func(i int) {
+		if failed() {
+			return
 		}
+		if _, err := kv.Put(ctx, attempted[i], values[i]); err != nil {
+			writeMu.Lock()
+			if writeErr == nil {
+				writeErr = err
+			}
+			writeMu.Unlock()
+		}
+	}); err != nil && writeErr == nil {
+		writeErr = err
 	}
 	if s.afterWrites != nil {
 		s.afterWrites()
@@ -221,7 +380,12 @@ func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contra
 		return errors.Join(writeErr, s.hide(ctx, kv, attempted))
 	}
 	current, err = s.invMarker(ctx, kv)
-	if err == nil && !current.Time().After(m.Time()) {
+	moved := err != nil || current.Time().After(m.Time())
+	if !moved {
+		overtaken, err = s.seedOvertaken(ctx, kv, markers, m.StartSeq())
+		moved = err != nil || overtaken
+	}
+	if !moved {
 		return nil
 	}
 	return errors.Join(err, s.hide(ctx, kv, attempted))
@@ -249,11 +413,18 @@ func (s *natsKVStore) hide(ctx context.Context, kv jetstream.KeyValue, cacheKeys
 }
 
 func (s *natsKVStore) remove(ctx context.Context, kv jetstream.KeyValue, cacheKeys []string) error {
-	var errs []error
-	for _, cacheKey := range cacheKeys {
-		if err := kv.Delete(ctx, cacheKey); err != nil {
+	var (
+		mu   sync.Mutex
+		errs []error
+	)
+	if err := s.each(ctx, len(cacheKeys), func(i int) {
+		if err := kv.Delete(ctx, cacheKeys[i]); err != nil {
+			mu.Lock()
 			errs = append(errs, fmt.Errorf("remove stale result: %w", err))
+			mu.Unlock()
 		}
+	}); err != nil {
+		errs = append(errs, fmt.Errorf("remove stale results: %w", err))
 	}
 	return errors.Join(errs...)
 }
@@ -357,15 +528,25 @@ func (s *natsKVStore) Seed(ctx context.Context, relationKeys []string, m contrac
 func (s *natsKVStore) seedOvertaken(
 	ctx context.Context, kv jetstream.KeyValue, markers []string, startSeq uint64,
 ) (bool, error) {
-	for _, key := range markers {
-		entry, err := kv.Get(ctx, key)
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue
+	moved := make([]bool, len(markers))
+	errs := make([]error, len(markers))
+	if err := s.each(ctx, len(markers), func(i int) {
+		entry, err := kv.Get(ctx, markers[i])
+		switch {
+		case errors.Is(err, jetstream.ErrKeyNotFound):
+		case err != nil:
+			errs[i] = fmt.Errorf("read scoped invalidation marker: %w", err)
+		default:
+			moved[i] = entry.Revision() > startSeq
 		}
-		if err != nil {
-			return false, fmt.Errorf("read scoped invalidation marker: %w", err)
+	}); err != nil {
+		return false, err
+	}
+	for i := range markers {
+		if errs[i] != nil {
+			return false, errs[i]
 		}
-		if entry.Revision() > startSeq {
+		if moved[i] {
 			return true, nil
 		}
 	}

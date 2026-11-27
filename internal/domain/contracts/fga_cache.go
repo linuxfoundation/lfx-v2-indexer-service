@@ -88,11 +88,15 @@ type FGACache interface {
 	CurrentMarker(ctx context.Context) (InvalidationMarker, error)
 
 	// Get returns the cached result for each relation key that is present
-	// and fresh under m. Absent or stale keys are omitted.
+	// and fresh under m. Absent or stale keys are omitted. A backend shared
+	// with lfx-v2-fga-sync also treats a key as stale when it was written
+	// before one of fga-sync's narrower markers for the key, or when such a
+	// marker cannot be read.
 	Get(ctx context.Context, relationKeys []string, m InvalidationMarker) (map[string]bool, error)
 
 	// Set writes check results under the marker read before the check. If an
-	// invalidation landed since m, the results are not kept; on NATS KV a
+	// invalidation landed since m, including one of fga-sync's narrower
+	// markers for the keys on a shared backend, the results are not kept; on NATS KV a
 	// concurrent Get can still see them until they are hidden when the
 	// invalidation lands while they are being written. If they cannot be
 	// hidden the cache stays down until they are. Callers must not pass

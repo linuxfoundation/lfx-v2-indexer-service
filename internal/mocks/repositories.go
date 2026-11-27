@@ -434,6 +434,7 @@ type QueueSubscribeCall struct {
 type QueueSubscribeWithReplyCall struct {
 	Subject string
 	Queue   string
+	Limit   int
 }
 
 // NewMockMessagingRepository creates a new mock messaging repository
@@ -488,12 +489,30 @@ func (m *MockMessagingRepository) QueueSubscribe(_ context.Context, subject stri
 func (m *MockMessagingRepository) QueueSubscribeWithReply(_ context.Context, subject string, queue string, handler contracts.MessageHandlerWithReply) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.recordReplySub(subject, queue, handler, 0)
+}
 
+// QueueSubscribeWithReplyLimit mocks reply subscriptions sharing a worker
+// pool; it records one call per subject, and Limit is 0 in the recorded call
+// for QueueSubscribeWithReply.
+func (m *MockMessagingRepository) QueueSubscribeWithReplyLimit(_ context.Context, queue string, subs []contracts.ReplySubscription, limit int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range subs {
+		if err := m.recordReplySub(s.Subject, queue, s.Handler, limit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordReplySub must be called with m.mu held.
+func (m *MockMessagingRepository) recordReplySub(subject, queue string, handler contracts.MessageHandlerWithReply, limit int) error {
 	if m.SubscribeError != nil {
 		return m.SubscribeError
 	}
 
-	m.QueueReplySubCalls = append(m.QueueReplySubCalls, QueueSubscribeWithReplyCall{Subject: subject, Queue: queue})
+	m.QueueReplySubCalls = append(m.QueueReplySubCalls, QueueSubscribeWithReplyCall{Subject: subject, Queue: queue, Limit: limit})
 
 	if m.QueueSubsWithReply[subject] == nil {
 		m.QueueSubsWithReply[subject] = make(map[string]contracts.MessageHandlerWithReply)

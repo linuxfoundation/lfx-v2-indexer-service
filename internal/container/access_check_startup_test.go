@@ -1,0 +1,127 @@
+// Copyright The Linux Foundation and each contributor to LFX.
+// SPDX-License-Identifier: MIT
+
+package container
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/config"
+	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/fgacache"
+	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/mocks"
+	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/presentation/handlers"
+	"github.com/linuxfoundation/lfx-v2-indexer-service/pkg/constants"
+)
+
+// SetupNATSSubscriptions is what main runs, so it must start the access-check
+// subscriptions itself.
+func TestAccessCheckStartup(t *testing.T) {
+	tests := []struct {
+		name      string
+		enabled   bool
+		apiURL    string
+		noNATS    bool
+		wantError string
+		wantSubs  []string
+	}{
+		{name: "off by default", apiURL: "http://127.0.0.1:1"},
+		{name: "on without OPENFGA_API_URL fails startup", enabled: true, wantError: "ACCESS_CHECK_ENABLED requires the FGA writer"},
+		{name: "on without NATS fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noNATS: true, wantError: "ACCESS_CHECK_ENABLED requires the FGA writer"},
+		{name: "on", enabled: true, apiURL: "http://127.0.0.1:1", wantSubs: []string{constants.AccessCheckSubject, constants.ReadTuplesSubject}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.apiURL != "" {
+				t.Setenv("OPENFGA_API_URL", tt.apiURL)
+				t.Setenv("OPENFGA_STORE_ID", "fixture-store")
+			}
+			messaging := mocks.NewMockMessagingRepository()
+			c := &Container{
+				Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+				Config: &config.AppConfig{
+					NATS:        config.NATSConfig{IndexerIndexSubject: constants.AllIndexerIndexSubjects},
+					AccessCheck: config.AccessCheckConfig{Enabled: tt.enabled},
+				},
+				MessagingRepository: messaging,
+			}
+			if !tt.noNATS {
+				c.NATSConnection = auditTestNATS(t)
+			}
+			t.Cleanup(func() {
+				if c.fgaWriter != nil {
+					c.fgaWriter.Close()
+				}
+			})
+
+			err := c.initializeApplication()
+			if tt.wantError != "" {
+				require.ErrorContains(t, err, tt.wantError)
+				return
+			}
+			require.NoError(t, err)
+			c.IndexingMessageHandler = handlers.NewIndexingMessageHandler(c.MessageProcessor)
+			require.NoError(t, c.SetupNATSSubscriptions(context.Background()))
+
+			var subs []string
+			for _, call := range messaging.QueueReplySubCalls {
+				if call.Limit == 0 {
+					continue
+				}
+				assert.Equal(t, constants.AccessCheckQueue, call.Queue)
+				assert.Equal(t, constants.AccessCheckConcurrency, call.Limit)
+				subs = append(subs, call.Subject)
+			}
+			assert.Equal(t, tt.wantSubs, subs)
+		})
+	}
+}
+
+// The cache is never part of readiness: with it unreachable the replica still
+// joins fga-sync's queue group and answers from OpenFGA.
+func TestAccessCheckStartupWithTheCacheUnreachable(t *testing.T) {
+	t.Setenv("OPENFGA_API_URL", "http://127.0.0.1:1")
+	t.Setenv("OPENFGA_STORE_ID", "fixture-store")
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	cache := fgacache.New(config.CacheConfig{
+		Backend: config.CacheBackendValkey, ValkeyAddr: "127.0.0.1:1", TTL: time.Hour,
+		Timeout: 50 * time.Millisecond, RetryInterval: time.Second,
+	}, nil, logger)
+	t.Cleanup(cache.Close)
+	require.Equal(t, config.CacheBackendValkey, cache.Backend)
+	messaging := mocks.NewMockMessagingRepository()
+	c := &Container{
+		Logger: logger,
+		Config: &config.AppConfig{
+			NATS:        config.NATSConfig{IndexerIndexSubject: constants.AllIndexerIndexSubjects},
+			AccessCheck: config.AccessCheckConfig{Enabled: true},
+		},
+		MessagingRepository: messaging,
+		NATSConnection:      auditTestNATS(t),
+		FGACache:            cache,
+	}
+	t.Cleanup(func() {
+		if c.fgaWriter != nil {
+			c.fgaWriter.Close()
+		}
+	})
+
+	require.NoError(t, c.initializeApplication())
+	c.IndexingMessageHandler = handlers.NewIndexingMessageHandler(c.MessageProcessor)
+	require.NoError(t, c.SetupNATSSubscriptions(context.Background()))
+
+	var subs []string
+	for _, call := range messaging.QueueReplySubCalls {
+		if call.Limit > 0 {
+			subs = append(subs, call.Subject)
+		}
+	}
+	assert.Equal(t, []string{constants.AccessCheckSubject, constants.ReadTuplesSubject}, subs)
+	assert.NotNil(t, c.checkCache(), "the unreachable cache is still wired, and bypassed per call")
+}

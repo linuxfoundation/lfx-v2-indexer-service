@@ -304,6 +304,18 @@ app:
 #   reloader.stakater.com/auto: "true"
 annotations: {}
 
+# deployment configures the Deployment object itself
+deployment:
+  # labels are added to the Deployment. With fga-operator in the cluster,
+  # 'openfga-store: <store-name>' makes it inject OPENFGA_STORE_ID and
+  # OPENFGA_AUTH_MODEL_ID into the pods, the same values fga-sync gets, and
+  # openfga.storeId and openfga.authModelId are then not rendered. It applies
+  # whether or not accessCheck is enabled: the indexer's tuple writes and its
+  # checks both use the model fga-sync uses, which the shared cache's model
+  # marker also expects.
+  labels:
+    openfga-store: "lfx-core"
+
 # podAnnotations are additional annotations applied to the pod template.
 # Example:
 #   prometheus.io/scrape: "true"
@@ -397,10 +409,11 @@ openfga:
   apiUrl: "http://lfx-platform-openfga.lfx.svc.cluster.local:8080"
   # storeName is the store looked up by name when storeId is empty
   storeName: lfx-core
-  # storeId skips the lookup by name when set
+  # storeId skips the lookup by name when set; ignored while
+  # deployment.labels has openfga-store
   storeId: ""
-  # authModelId pins writes to one authorization model; empty uses the
-  # store's latest model
+  # authModelId pins writes and checks to one authorization model; empty uses
+  # the store's latest model; ignored while deployment.labels has openfga-store
   authModelId: ""
   # lockBucket is the NATS KV bucket of per-object write leases, which keep
   # operations on one OpenFGA object from interleaving across replicas
@@ -414,6 +427,13 @@ openfga:
     ttl: 60s
     storage: file
     replicas: 1
+
+# accessCheck makes the indexer answer lfx.access_check.request and
+# lfx.access_check.read_tuples in fga-sync's queue group, so each request goes
+# to one replica of either service. Enabling it requires openfga.apiUrl: the
+# indexer fails to start without it.
+accessCheck:
+  enabled: false
 
 # networkPolicy restricts the indexer pods' egress to the ports below (and DNS)
 networkPolicy:
