@@ -25,6 +25,14 @@ const InvalidationKey = "inv"
 // scoped mode. A missing marker matches every model.
 const ModelMarkerKey = "inv.model"
 
+// MaxRelationKeyBytes equals lfx-v2-fga-sync's maxRelationKeyBytes. The cache
+// key of a relation key this long, "rel." plus unpadded base32, is 1,643
+// bytes, and a KV get or put carries the key in the NATS subject, which the
+// server limits to its max_control_line (4,096 bytes by default); exceeding
+// it closes the connection. OpenFGA's field limits count characters, so they
+// alone do not bound the byte length.
+const MaxRelationKeyBytes = 1024
+
 const (
 	relationKeyPrefix = "rel."
 	typeMarkerPrefix  = "inv.t."

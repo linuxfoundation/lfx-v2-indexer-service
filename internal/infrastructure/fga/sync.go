@@ -54,8 +54,13 @@ func (s tupleStore) syncObjectTuples(
 	for _, relation := range desired {
 		result.writes = append(result.writes, relation)
 		// Only user tuples are seeded: access checks always resolve to a user.
+		// A longer key would close the NATS connection, and access checks
+		// reject such lines, so the entry could never be read anyway.
 		if strings.HasPrefix(relation.User, userPrefix) {
-			seedKeys[fgacache.RelationKey(relation.Object, relation.Relation, relation.User)] = struct{}{}
+			key := fgacache.RelationKey(relation.Object, relation.Relation, relation.User)
+			if len(key) <= fgacache.MaxRelationKeyBytes {
+				seedKeys[key] = struct{}{}
+			}
 		}
 	}
 	if len(result.writes) == 0 && len(result.deletes) == 0 {

@@ -140,6 +140,7 @@ func TestParseCheckRequestSplitsOnTheFirstSeparators(t *testing.T) {
 // subject carries the key.
 func TestCacheKeyBoundForLongestAcceptedLine(t *testing.T) {
 	const maxKeyBytes = 1643 // "rel." + unpadded base32 of maxCheckLineBytes
+	require.Equal(t, fgacache.MaxRelationKeyBytes, maxCheckLineBytes, "the write path seeds only keys an access check accepts")
 	directGetPrefix := "$JS.API.DIRECT.GET.KV_fga-sync-cache."
 	lines := map[string]string{
 		"longest ASCII line": "project:" + strings.Repeat("a", 248) + "#" + strings.Repeat("r", 50) +
