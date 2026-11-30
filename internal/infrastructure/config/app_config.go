@@ -112,10 +112,15 @@ type OpenSearchConfig struct {
 
 // JWTConfig contains JWT configuration
 type JWTConfig struct {
-	Issuer    string        `json:"issuer"`
-	Audiences []string      `json:"audiences"`  // Multiple audiences
-	JWKSURL   string        `json:"jwks_url"`   // Configurable JWKS URL
-	ClockSkew time.Duration `json:"clock_skew"` // Configurable clock skew
+	Issuer    string   `json:"issuer"`
+	Audiences []string `json:"audiences"` // Multiple audiences
+	// ActorAudiences are the audiences accepted for audited actor evidence: the
+	// API audiences of audited publishers, whose callers' tokens are forwarded as
+	// evidence. Empty means actor evidence uses Audiences. Publisher
+	// authentication always uses Audiences.
+	ActorAudiences []string      `json:"actor_audiences"`
+	JWKSURL        string        `json:"jwks_url"`   // Configurable JWKS URL
+	ClockSkew      time.Duration `json:"clock_skew"` // Configurable clock skew
 }
 
 // LoggingConfig contains logging configuration
@@ -200,8 +205,9 @@ func LoadConfig() (*AppConfig, error) {
 					"audiences", defaultAudiences)
 				return defaultAudiences
 			}(),
-			JWKSURL:   getEnvStringWithLogging("JWKS_URL", "http://heimdall:4457/.well-known/jwks", envVarsUsed, defaultsUsed, logger),
-			ClockSkew: getEnvDurationWithLogging("JWT_CLOCK_SKEW", 6*time.Hour, envVarsUsed, defaultsUsed, logger),
+			ActorAudiences: parseAudienceList(getEnvStringWithLogging("JWT_ACTOR_AUDIENCES", "", envVarsUsed, defaultsUsed, logger)),
+			JWKSURL:        getEnvStringWithLogging("JWKS_URL", "http://heimdall:4457/.well-known/jwks", envVarsUsed, defaultsUsed, logger),
+			ClockSkew:      getEnvDurationWithLogging("JWT_CLOCK_SKEW", 6*time.Hour, envVarsUsed, defaultsUsed, logger),
 		},
 		Logging: LoggingConfig{
 			Level:  getEnvStringWithLogging("LOG_LEVEL", "info", envVarsUsed, defaultsUsed, logger),
@@ -513,6 +519,18 @@ func (c *AppConfig) validateOpenSearch() error {
 	}
 
 	return nil
+}
+
+// parseAudienceList splits a comma-separated audience list, trimming spaces and
+// dropping empty entries.
+func parseAudienceList(value string) []string {
+	var audiences []string
+	for _, audience := range strings.Split(value, ",") {
+		if audience = strings.TrimSpace(audience); audience != "" {
+			audiences = append(audiences, audience)
+		}
+	}
+	return audiences
 }
 
 // validateJWT validates JWT configuration

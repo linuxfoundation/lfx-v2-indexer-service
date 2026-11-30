@@ -200,8 +200,15 @@ it as an LFX principal. The indexer does not invent a human or machine identity.
 
 ### Verification at ingestion
 
-Use the existing JWT validator, including issuer, audience, signature and
-`JWT_CLOCK_SKEW` checks. Never treat unverified decoded claims as evidence.
+Use the existing JWT validator's issuer, signature and `JWT_CLOCK_SKEW` checks.
+Actor evidence is the caller's request token, which Heimdall issues for the
+audited publisher's API audience (for example `lfx-v2-committee-service`), so it
+is checked against its own audience list, `JWT_ACTOR_AUDIENCES` (chart
+`jwt.actorAudiences`). Publisher authentication keeps using `JWT_AUDIENCES`;
+an actor-evidence audience never authenticates a publisher. When
+`JWT_ACTOR_AUDIENCES` is unset, actor evidence is checked against
+`JWT_AUDIENCES`, which rejects evidence issued for a publisher's API. Never treat
+unverified decoded claims as evidence.
 
 | Flag | Rule |
 | --- | --- |

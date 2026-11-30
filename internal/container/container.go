@@ -307,6 +307,7 @@ func (c *Container) initializeRepositories() error {
 		c.Config.JWT.JWKSURL,
 		c.Config.JWT.ClockSkew,
 		logger,
+		auth.WithActorAudiences(c.Config.JWT.ActorAudiences),
 	)
 	if err != nil {
 		logger.Error("Failed to create auth repository", "error", err.Error())

@@ -229,6 +229,12 @@ jwt:
   # audiences is an array of JWT audiences
   audiences:
     - "projects-api"
+  # actorAudiences are the audiences accepted for audited actor evidence
+  # (audit.attribution actor_jwt / effective_actor_jwt). Evidence is the caller's
+  # request token, which Heimdall issues for the audited publisher's API audience
+  # (for example lfx-v2-committee-service), so list those here. Publisher
+  # authentication keeps using audiences. Empty: actor evidence uses audiences.
+  actorAudiences: []
   # clockSkew is the allowed clock skew for JWT validation
   clockSkew: "6h"
 
