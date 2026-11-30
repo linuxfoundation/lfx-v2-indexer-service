@@ -459,9 +459,20 @@ func (c *Container) initializeAccessCheck() error {
 	}
 	// Without a store ID the writer looks the store up by name in the
 	// background, and every check routed here fails until it is found.
-	// lfx-v2-fga-sync also refuses to start without one.
-	if fga.ConfigFromEnv().StoreID == "" {
+	// Without a model ID checks use the latest model, which can differ from
+	// fga-sync's, and NATS KV write-backs skip the model fence.
+	// lfx-v2-fga-sync refuses to start without either.
+	fgaCfg := fga.ConfigFromEnv()
+	if fgaCfg.StoreID == "" {
 		return fmt.Errorf("ACCESS_CHECK_ENABLED requires OPENFGA_STORE_ID")
+	}
+	if fgaCfg.AuthModelID == "" {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires OPENFGA_AUTH_MODEL_ID")
+	}
+	// fga-sync invalidates only the NATS KV cache, so a Valkey cache would keep
+	// serving answers its tuple writes have revoked.
+	if c.FGACache != nil && c.FGACache.Backend == config.CacheBackendValkey {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires CACHE_BACKEND natskv or none while lfx-v2-fga-sync writes tuples")
 	}
 	checker, err := c.fgaWriter.Checker()
 	if err != nil {

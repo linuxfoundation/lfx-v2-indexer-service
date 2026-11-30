@@ -394,7 +394,7 @@ OPENFGA_STORE_ID=                            # Optional; skips the lookup
 OPENFGA_AUTH_MODEL_ID=                       # Optional; pins writes to this model (default: the store's latest)
 OPENFGA_LOCK_BUCKET=indexer-fga-locks        # NATS KV bucket with a TTL of at least 60s, for per-object write leases
 
-# Answer lfx.access_check.request and lfx.access_check.read_tuples (off by default; requires OPENFGA_API_URL and OPENFGA_STORE_ID)
+# Answer lfx.access_check.request and lfx.access_check.read_tuples (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, and CACHE_BACKEND natskv or none)
 ACCESS_CHECK_ENABLED=false
 
 # FGA check cache (off by default; run.sh sets natskv, so set it yourself with make run)

@@ -11,7 +11,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -113,7 +112,7 @@ func readCases(t *testing.T, path string) []inputCase {
 }
 
 // localHandlers builds the indexer's handlers against the OpenFGA store the
-// OPENFGA_* variables name, with no cache, and waits for the store lookup.
+// OPENFGA_* variables name, with no cache, and waits until OpenFGA can be read.
 func localHandlers(t *testing.T) (*application.AccessCheckHandler, *application.ReadTuplesHandler) {
 	t.Helper()
 	cfg := fga.ConfigFromEnv()
@@ -123,10 +122,12 @@ func localHandlers(t *testing.T) (*application.AccessCheckHandler, *application.
 	t.Cleanup(w.Close)
 	checker, err := w.Checker()
 	require.NoError(t, err)
+	// Only a successful read proves OpenFGA is usable: if both sides failed the
+	// same way, their replies would match without testing anything.
 	require.Eventually(t, func() bool {
 		_, err := checker.ReadUserTuples(context.Background(), "user:comparison-store-probe", "project")
-		return !errors.Is(err, fga.ErrStoreNotResolved)
-	}, 30*time.Second, 200*time.Millisecond, "the OpenFGA store was not found")
+		return err == nil
+	}, 30*time.Second, 200*time.Millisecond, "OpenFGA could not be read")
 	return application.NewAccessCheckHandler(checker, nil, logger), application.NewReadTuplesHandler(checker, logger)
 }
 

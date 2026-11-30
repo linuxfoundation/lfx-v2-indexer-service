@@ -430,9 +430,10 @@ openfga:
 
 # accessCheck makes the indexer answer lfx.access_check.request and
 # lfx.access_check.read_tuples in fga-sync's queue group, so each request goes
-# to one replica of either service. Enabling it requires openfga.apiUrl and a
-# store ID, from fga-operator (deployment.labels openfga-store) or
-# openfga.storeId: the indexer fails to start without them.
+# to one replica of either service. Enabling it requires openfga.apiUrl, store
+# and model IDs from fga-operator (deployment.labels openfga-store) or
+# openfga.storeId and openfga.authModelId, and cache.backend natskv or none:
+# the indexer fails to start without them.
 accessCheck:
   enabled: false
 

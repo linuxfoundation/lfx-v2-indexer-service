@@ -29,6 +29,8 @@ func TestAccessCheckStartup(t *testing.T) {
 		apiURL    string
 		noNATS    bool
 		noStoreID bool
+		noModelID bool
+		valkey    bool
 		wantError string
 		wantSubs  []string
 	}{
@@ -37,6 +39,10 @@ func TestAccessCheckStartup(t *testing.T) {
 		{name: "on without NATS fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noNATS: true, wantError: "ACCESS_CHECK_ENABLED requires the FGA writer"},
 		{name: "on without OPENFGA_STORE_ID fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noStoreID: true, wantError: "ACCESS_CHECK_ENABLED requires OPENFGA_STORE_ID"},
 		{name: "off without OPENFGA_STORE_ID", apiURL: "http://127.0.0.1:1", noStoreID: true},
+		{name: "on without OPENFGA_AUTH_MODEL_ID fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noModelID: true, wantError: "ACCESS_CHECK_ENABLED requires OPENFGA_AUTH_MODEL_ID"},
+		{name: "off without OPENFGA_AUTH_MODEL_ID", apiURL: "http://127.0.0.1:1", noModelID: true},
+		{name: "on with the valkey cache fails startup", enabled: true, apiURL: "http://127.0.0.1:1", valkey: true, wantError: "ACCESS_CHECK_ENABLED requires CACHE_BACKEND natskv or none"},
+		{name: "off with the valkey cache", apiURL: "http://127.0.0.1:1", valkey: true},
 		{name: "on", enabled: true, apiURL: "http://127.0.0.1:1", wantSubs: []string{constants.AccessCheckSubject, constants.ReadTuplesSubject}},
 	}
 	for _, tt := range tests {
@@ -50,6 +56,11 @@ func TestAccessCheckStartup(t *testing.T) {
 					storeID = ""
 				}
 				t.Setenv("OPENFGA_STORE_ID", storeID)
+				modelID := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+				if tt.noModelID {
+					modelID = ""
+				}
+				t.Setenv("OPENFGA_AUTH_MODEL_ID", modelID)
 			}
 			messaging := mocks.NewMockMessagingRepository()
 			c := &Container{
@@ -62,6 +73,13 @@ func TestAccessCheckStartup(t *testing.T) {
 			}
 			if !tt.noNATS {
 				c.NATSConnection = auditTestNATS(t)
+			}
+			if tt.valkey {
+				c.FGACache = fgacache.New(config.CacheConfig{
+					Backend: config.CacheBackendValkey, ValkeyAddr: "127.0.0.1:1", TTL: time.Hour,
+					Timeout: 50 * time.Millisecond, RetryInterval: time.Second,
+				}, nil, c.Logger)
+				t.Cleanup(c.FGACache.Close)
 			}
 			t.Cleanup(func() {
 				if c.fgaWriter != nil {
@@ -97,13 +115,16 @@ func TestAccessCheckStartup(t *testing.T) {
 func TestAccessCheckStartupWithTheCacheUnreachable(t *testing.T) {
 	t.Setenv("OPENFGA_API_URL", "http://127.0.0.1:1")
 	t.Setenv("OPENFGA_STORE_ID", "fixture-store")
+	t.Setenv("OPENFGA_AUTH_MODEL_ID", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	// The test server has no JetStream, so every cache call fails.
+	nc := auditTestNATS(t)
 	cache := fgacache.New(config.CacheConfig{
-		Backend: config.CacheBackendValkey, ValkeyAddr: "127.0.0.1:1", TTL: time.Hour,
+		Backend: config.CacheBackendNATSKV, Bucket: "fga-sync-cache", TTL: time.Hour,
 		Timeout: 50 * time.Millisecond, RetryInterval: time.Second,
-	}, nil, logger)
+	}, nc, logger)
 	t.Cleanup(cache.Close)
-	require.Equal(t, config.CacheBackendValkey, cache.Backend)
+	require.Equal(t, config.CacheBackendNATSKV, cache.Backend)
 	messaging := mocks.NewMockMessagingRepository()
 	c := &Container{
 		Logger: logger,
@@ -112,7 +133,7 @@ func TestAccessCheckStartupWithTheCacheUnreachable(t *testing.T) {
 			AccessCheck: config.AccessCheckConfig{Enabled: true},
 		},
 		MessagingRepository: messaging,
-		NATSConnection:      auditTestNATS(t),
+		NATSConnection:      nc,
 		FGACache:            cache,
 	}
 	t.Cleanup(func() {
