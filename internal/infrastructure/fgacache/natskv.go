@@ -170,7 +170,9 @@ func (s *natsKVStore) invMarker(ctx context.Context, kv jetstream.KeyValue) (con
 // Get honors lfx-v2-fga-sync's scoped markers as its scoped lookups do: an
 // entry is stale when created before the latest of m and the markers for its
 // object type and for its type and user, or when one of those markers cannot
-// be read. Each marker is read once per call.
+// be read. Each marker is read once per call. Nothing is served while inv.model
+// names another model than the pinned one, or cannot be read, because entries
+// do not record the model they were computed under.
 func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contracts.InvalidationMarker) (map[string]bool, error) {
 	if s.repairsPending.Load() > 0 {
 		return nil, errRepairPending
@@ -178,6 +180,9 @@ func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contract
 	kv, err := s.bound(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if overtaken, err := s.modelOvertaken(ctx, kv); err != nil || overtaken {
+		return map[string]bool{}, nil
 	}
 	markers, err := s.readMarkers(ctx, kv, scopedMarkerKeys(relationKeys))
 	if err != nil {
@@ -550,6 +555,12 @@ func (s *natsKVStore) seedOvertaken(
 			return true, nil
 		}
 	}
+	return s.modelOvertaken(ctx, kv)
+}
+
+// modelOvertaken reports whether inv.model names another model than the
+// pinned one, or has since modelID was last announced.
+func (s *natsKVStore) modelOvertaken(ctx context.Context, kv jetstream.KeyValue) (bool, error) {
 	if s.modelID == "" {
 		return false, nil
 	}

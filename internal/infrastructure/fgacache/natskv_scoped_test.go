@@ -225,6 +225,73 @@ func TestNATSKV_SetSkipsWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
+// An entry does not record its model, so one fga-sync wrote under another
+// model must not be served.
+func TestNATSKV_GetServesNothingWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
+	tests := []struct {
+		name      string
+		modelID   string
+		prepare   func(context.Context, jetstream.KeyValue)
+		failModel bool
+		wantHit   bool
+	}{
+		{name: "pinned, another model announced", modelID: "model-a", prepare: putMarker(ModelMarkerKey, "model-b")},
+		{name: "pinned, same model announced", modelID: "model-a", prepare: putMarker(ModelMarkerKey, "model-a"), wantHit: true},
+		{name: "pinned, no model announced", modelID: "model-a", wantHit: true},
+		{name: "pinned, model marker unreadable", modelID: "model-a", failModel: true},
+		{name: "unpinned reads with the latest model", prepare: putMarker(ModelMarkerKey, "model-b"), wantHit: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testContext(t)
+			c, kv := newScopedStore(t, tt.modelID)
+			if tt.prepare != nil {
+				tt.prepare(ctx, kv)
+			}
+			putEntry(t, kv, scopedKey, true)
+			fault := &faultKV{KeyValue: c.kv}
+			fault.failModelGet.Store(tt.failModel)
+			c.kv = fault
+			m, err := c.CurrentMarker(ctx)
+			require.NoError(t, err)
+
+			got, err := c.Get(ctx, []string{scopedKey}, m)
+
+			require.NoError(t, err)
+			if tt.wantHit {
+				assert.Equal(t, map[string]bool{scopedKey: true}, got)
+			} else {
+				assert.Empty(t, got)
+			}
+		})
+	}
+}
+
+// Once another model is seen, a model marker that then expires keeps reads
+// off, as it keeps seeds off.
+func TestNATSKV_GetStaysOffAfterTheModelMarkerExpires(t *testing.T) {
+	ctx := testContext(t)
+	c, kv := newScopedStore(t, "model-a")
+	putEntry(t, kv, scopedKey, true)
+	m, err := c.CurrentMarker(ctx)
+	require.NoError(t, err)
+
+	putMarker(ModelMarkerKey, "model-b")(ctx, kv)
+	got, err := c.Get(ctx, []string{scopedKey}, m)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	require.NoError(t, kv.Delete(ctx, ModelMarkerKey))
+	got, err = c.Get(ctx, []string{scopedKey}, m)
+	require.NoError(t, err)
+	assert.Empty(t, got, "still off after the marker is gone")
+
+	putMarker(ModelMarkerKey, "model-a")(ctx, kv)
+	got, err = c.Get(ctx, []string{scopedKey}, m)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{scopedKey: true}, got, "back on once this model is announced again")
+}
+
 // A revocation fga-sync records while the results are being written removes
 // them; the marker is only rewritten when the removal fails.
 func TestNATSKV_SetRemovesResultsWhenAScopedMarkerMovesDuringItsWrites(t *testing.T) {

@@ -582,7 +582,10 @@ them, when one of fga-sync's narrower markers for them (`inv.t.<type>`,
 scoped invalidation mode records a revocation only in those markers, so an
 entry written over one would undo it. Once `inv.model` has named another
 model, the entries stay skipped while the marker is missing, until it names
-the pinned model again or the indexer restarts.
+the pinned model again or the indexer restarts. Under the same conditions, or
+when `inv.model` cannot be read, access checks serve no cached result and ask
+OpenFGA instead, because an entry does not record the model it was computed
+under.
 
 ### Moving from `lfx.fga-sync.*`
 

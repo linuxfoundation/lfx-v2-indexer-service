@@ -237,11 +237,15 @@ type faultKV struct {
 	failDelete    bool
 	failMarkerPut atomic.Bool
 	failMarkerGet atomic.Bool
+	failModelGet  atomic.Bool
 }
 
 func (f *faultKV) Get(ctx context.Context, key string) (jetstream.KeyValueEntry, error) {
 	if key == InvalidationKey && f.failMarkerGet.Load() {
 		return nil, errors.New("marker read failed")
+	}
+	if key == ModelMarkerKey && f.failModelGet.Load() {
+		return nil, errors.New("model marker read failed")
 	}
 	return f.KeyValue.Get(ctx, key)
 }
