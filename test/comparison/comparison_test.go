@@ -112,7 +112,8 @@ func readCases(t *testing.T, path string) []inputCase {
 }
 
 // localHandlers builds the indexer's handlers against the OpenFGA store the
-// OPENFGA_* variables name, with no cache, and waits until OpenFGA can be read.
+// OPENFGA_* variables name, with no cache, and waits until OpenFGA can be read
+// and checked.
 func localHandlers(t *testing.T) (*application.AccessCheckHandler, *application.ReadTuplesHandler) {
 	t.Helper()
 	cfg := fga.ConfigFromEnv()
@@ -122,12 +123,23 @@ func localHandlers(t *testing.T) (*application.AccessCheckHandler, *application.
 	t.Cleanup(w.Close)
 	checker, err := w.Checker()
 	require.NoError(t, err)
-	// Only a successful read proves OpenFGA is usable: if both sides failed the
-	// same way, their replies would match without testing anything.
+	// Only a successful read and check prove OpenFGA is usable: if both sides
+	// failed the same way, their replies would match without testing anything.
+	// The store can be readable while checks fail, for example on a bad model.
+	probe := []contracts.CheckRequest{{
+		Key:      "probe",
+		Object:   "project:comparison-store-probe",
+		Relation: "viewer",
+		User:     "user:comparison-store-probe",
+	}}
 	require.Eventually(t, func() bool {
-		_, err := checker.ReadUserTuples(context.Background(), "user:comparison-store-probe", "project")
-		return err == nil
-	}, 30*time.Second, 200*time.Millisecond, "OpenFGA could not be read")
+		ctx := context.Background()
+		if _, err := checker.ReadUserTuples(ctx, "user:comparison-store-probe", "project"); err != nil {
+			return false
+		}
+		results, err := checker.BatchCheck(ctx, probe)
+		return err == nil && len(results) == 1 && results[0].Err == nil
+	}, 30*time.Second, 200*time.Millisecond, "OpenFGA could not be read and checked")
 	return application.NewAccessCheckHandler(checker, nil, logger), application.NewReadTuplesHandler(checker, logger)
 }
 
