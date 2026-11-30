@@ -377,6 +377,7 @@ AUDIT_ENABLED=false
 # JWT Configuration
 JWT_ISSUER=heimdall                          # JWT issuer validation
 JWT_AUDIENCES=["audience1","audience2"]      # Allowed audiences (JSON array)
+JWT_ACTOR_AUDIENCES=api-a,api-b              # Audit actor-evidence audiences (default: JWT_AUDIENCES)
 JWT_CLOCK_SKEW=6h                           # Clock skew tolerance
 
 # Server Configuration

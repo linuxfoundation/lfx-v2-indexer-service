@@ -157,6 +157,10 @@ spec:
               value: {{ .Values.jwt.issuer }}
             - name: JWT_AUDIENCES
               value: {{ .Values.jwt.audiences | join "," }}
+            {{- with .Values.jwt.actorAudiences }}
+            - name: JWT_ACTOR_AUDIENCES
+              value: {{ join "," . | quote }}
+            {{- end }}
             - name: JWT_CLOCK_SKEW
               value: {{ .Values.jwt.clockSkew }}
             - name: PORT

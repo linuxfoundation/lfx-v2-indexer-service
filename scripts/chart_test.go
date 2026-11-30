@@ -302,6 +302,30 @@ func TestFGAChartSettings(t *testing.T) {
 	}
 }
 
+// TestJWTChartActorAudiences renders actor-evidence audiences only when set,
+// leaves the publisher audiences unchanged, and checks the application parses
+// the rendered value back to the same list.
+func TestJWTChartActorAudiences(t *testing.T) {
+	publisher := "name: JWT_AUDIENCES\n              value: projects-api\n"
+	output, err := renderIndexerChartArgs(t)
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, output, publisher)
+	require.NotContains(t, output, "JWT_ACTOR_AUDIENCES")
+
+	output, err = renderIndexerChartArgs(t, "--set", "jwt.actorAudiences={lfx-v2-committee-service,fixture-api}")
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, output, publisher, "actor audiences must not change the publisher audiences")
+	const rendered = "lfx-v2-committee-service,fixture-api"
+	require.Contains(t, output, "name: JWT_ACTOR_AUDIENCES\n              value: \""+rendered+"\"\n")
+
+	t.Setenv("JWT_AUDIENCES", "projects-api")
+	t.Setenv("JWT_ACTOR_AUDIENCES", rendered)
+	cfg, err := config.LoadConfig()
+	require.NoError(t, err)
+	require.Equal(t, []string{"lfx-v2-committee-service", "fixture-api"}, cfg.JWT.ActorAudiences)
+	require.Equal(t, []string{"projects-api"}, cfg.JWT.Audiences)
+}
+
 // TestNetworkPolicyChartPorts rejects ports that are not 1-65535, because a
 // blank or null-like port renders as unspecified and allows all TCP egress.
 func TestNetworkPolicyChartPorts(t *testing.T) {
