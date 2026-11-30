@@ -40,7 +40,7 @@ func natsKVCache(t *testing.T) (*fgacache.Cache, jetstream.KeyValue, *server.Ser
 	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: deliveryCacheBucket, History: 1, TTL: 3 * time.Hour})
 	require.NoError(t, err)
 
-	cache := fgacache.New(config.CacheConfig{Backend: config.CacheBackendNATSKV, Bucket: deliveryCacheBucket, Timeout: time.Second, RetryInterval: 50 * time.Millisecond}, nc, discardLogger())
+	cache := fgacache.New(config.CacheConfig{Backend: config.CacheBackendNATSKV, Bucket: deliveryCacheBucket, Timeout: time.Second, RetryInterval: 50 * time.Millisecond, AuthModelID: testModelID}, nc, discardLogger())
 	t.Cleanup(cache.Close)
 	require.Eventually(t, func() bool {
 		_, err := cache.CurrentMarker(context.Background())

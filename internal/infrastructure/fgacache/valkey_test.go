@@ -40,6 +40,7 @@ func valkeyConfig(addr string) config.CacheConfig {
 		RetryInterval: 50 * time.Millisecond,
 		TTL:           time.Hour,
 		ValkeyAddr:    addr,
+		AuthModelID:   testModelA,
 	}
 }
 
@@ -125,7 +126,7 @@ func TestValkey_InvalidationBetweenMarkerReadAndSetLeavesResultStale(t *testing.
 
 	require.NoError(t, s.Set(ctx, map[string]bool{"obj:2#writer@user:a": true}, beforeCheck))
 
-	err = raw.Do(ctx, raw.B().Get().Key(CacheKey("obj:2#writer@user:a")).Build()).Error()
+	err = raw.Do(ctx, raw.B().Get().Key(CacheKey(testModelA, "obj:2#writer@user:a")).Build()).Error()
 	assert.True(t, valkey.IsValkeyNil(err), "a result computed before the invalidation is not written: %v", err)
 
 	current, err := s.CurrentMarker(ctx)
@@ -152,7 +153,7 @@ func TestValkey_OnlyExactTrueOrFalseIsAResult(t *testing.T) {
 	relationKeys := make([]string, len(values))
 	for i, value := range values {
 		relationKeys[i] = "obj:3#writer@user:" + strconv.Itoa(i)
-		require.NoError(t, raw.Do(ctx, raw.B().Set().Key(CacheKey(relationKeys[i])).Value(value).Build()).Error())
+		require.NoError(t, raw.Do(ctx, raw.B().Set().Key(CacheKey(testModelA, relationKeys[i])).Value(value).Build()).Error())
 	}
 
 	got, err := s.Get(ctx, relationKeys, m)
@@ -318,7 +319,7 @@ func TestValkey_ResultFromBeforeLostContentsNeverBecomesFresh(t *testing.T) {
 			tt.lose(t, s, raw, beforeCheck)
 
 			require.NoError(t, s.Set(ctx, map[string]bool{relation: true}, beforeCheck))
-			err = raw.Do(ctx, raw.B().Get().Key(CacheKey(relation)).Build()).Error()
+			err = raw.Do(ctx, raw.B().Get().Key(CacheKey(testModelA, relation)).Build()).Error()
 			assert.True(t, valkey.IsValkeyNil(err), "the delayed result is not written: %v", err)
 
 			current, err := s.CurrentMarker(ctx)
@@ -437,4 +438,62 @@ func TestValkeyStore_ConnectsWithURLAddress(t *testing.T) {
 	require.NoError(t, s.connect(testContext(t)))
 	_, err := invalidate(testContext(t), s)
 	require.NoError(t, err)
+}
+
+func TestValkey_EntriesAreScopedToTheModel(t *testing.T) {
+	addr := valkeyAddr(t)
+	ctx := testContext(t)
+	a := freshValkeyStore(t, addr)
+	cfg := valkeyConfig(addr)
+	cfg.AuthModelID = testModelB
+	b := newValkeyStore(cfg)
+	t.Cleanup(b.close)
+	require.NoError(t, b.connect(ctx))
+	const relationKey = "obj:20#writer@user:a"
+
+	m, err := a.CurrentMarker(ctx)
+	require.NoError(t, err)
+	require.NoError(t, a.Set(ctx, map[string]bool{relationKey: true}, m))
+
+	got, err := a.Get(ctx, []string{relationKey}, m)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{relationKey: true}, got)
+	got, err = b.Get(ctx, []string{relationKey}, m)
+	require.NoError(t, err)
+	assert.Empty(t, got, "an answer under another model")
+}
+
+func TestValkey_WithoutWellFormedModelEntriesAreUnused(t *testing.T) {
+	addr := valkeyAddr(t)
+	ctx := testContext(t)
+	a := freshValkeyStore(t, addr)
+	raw := rawValkey(t, addr)
+	const relationKey = "obj:21#writer@user:a"
+	m, err := a.CurrentMarker(ctx)
+	require.NoError(t, err)
+	require.NoError(t, a.Set(ctx, map[string]bool{relationKey: true}, m))
+
+	for _, modelID := range []string{"", "fixture-model"} {
+		t.Run(modelID, func(t *testing.T) {
+			cfg := valkeyConfig(addr)
+			cfg.AuthModelID = modelID
+			s := newValkeyStore(cfg)
+			t.Cleanup(s.close)
+			require.NoError(t, s.connect(ctx))
+
+			got, err := s.Get(ctx, []string{relationKey}, m)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+			require.NoError(t, s.Set(ctx, map[string]bool{"obj:22#writer@user:a": true}, m))
+			keys, err := raw.Do(ctx, raw.B().Keys().Pattern(relationKeyPrefix+"*").Build()).AsStrSlice()
+			require.NoError(t, err)
+			assert.Equal(t, []string{CacheKey(testModelA, relationKey)}, keys, "no entry is written")
+
+			_, onlyMine, err := s.Invalidate(ctx, m)
+			require.NoError(t, err)
+			assert.True(t, onlyMine, "the invalidation marker is still raised")
+			m, err = s.CurrentMarker(ctx)
+			require.NoError(t, err)
+		})
+	}
 }

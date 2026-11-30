@@ -47,8 +47,8 @@ const maxKVOps = 2 * lookupConcurrency
 type natsKVStore struct {
 	js     jetstream.JetStream
 	bucket string
-	// modelID is the authorization model the FGA writer pins; empty when it
-	// writes with the store's latest model.
+	// modelID is the authorization model the FGA writer pins, which scopes
+	// every entry key. Without a well-formed one no entry is read or written.
 	modelID string
 	// sawOtherModel is set once inv.model has named another model, and cleared
 	// only when it names modelID, so a marker that then expires or is deleted
@@ -172,6 +172,9 @@ func (s *natsKVStore) invMarker(ctx context.Context, kv jetstream.KeyValue) (con
 // object type and for its type and user, or when one of those markers cannot
 // be read. Each marker is read once per call.
 func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contracts.InvalidationMarker) (map[string]bool, error) {
+	if !wellFormedModelID(s.modelID) {
+		return map[string]bool{}, nil
+	}
 	if s.repairsPending.Load() > 0 {
 		return nil, errRepairPending
 	}
@@ -196,7 +199,7 @@ func (s *natsKVStore) Get(ctx context.Context, relationKeys []string, m contract
 			return
 		}
 		cutoffs[i] = cutoff
-		entry, err := kv.Get(ctx, CacheKey(relationKeys[i]))
+		entry, err := kv.Get(ctx, CacheKey(s.modelID, relationKeys[i]))
 		if !errors.Is(err, jetstream.ErrKeyNotFound) {
 			reads[i] = entryRead{entry: entry, err: err}
 		}
@@ -317,6 +320,9 @@ func forEachBounded(n, limit int, fn func(i int)) {
 // lfx-v2-fga-sync, which keeps such a result until the TTL. A marker without
 // a start sequence counts every existing scoped marker as moved.
 func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contracts.InvalidationMarker) error {
+	if !wellFormedModelID(s.modelID) {
+		return nil
+	}
 	kv, err := s.bound(ctx)
 	if err != nil {
 		return err
@@ -346,7 +352,7 @@ func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contra
 	attempted := make([]string, 0, len(results))
 	values := make([][]byte, 0, len(results))
 	for relationKey, allowed := range results {
-		attempted = append(attempted, CacheKey(relationKey))
+		attempted = append(attempted, CacheKey(s.modelID, relationKey))
 		values = append(values, []byte(strconv.FormatBool(allowed)))
 	}
 	var (
@@ -490,6 +496,9 @@ func (s *natsKVStore) markerAt(ctx context.Context, kv jetstream.KeyValue, revis
 // them, so a revocation recorded only there must not be undone by the seed.
 // m.StartSeq is the bucket sequence read before the write.
 func (s *natsKVStore) Seed(ctx context.Context, relationKeys []string, m contracts.InvalidationMarker) error {
+	if !wellFormedModelID(s.modelID) {
+		return nil
+	}
 	kv, err := s.bound(ctx)
 	if err != nil {
 		return err
@@ -506,7 +515,7 @@ func (s *natsKVStore) Seed(ctx context.Context, relationKeys []string, m contrac
 	cacheKeys := make([]string, 0, len(relationKeys))
 	for _, relationKey := range relationKeys {
 		results[relationKey] = true
-		cacheKeys = append(cacheKeys, CacheKey(relationKey))
+		cacheKeys = append(cacheKeys, CacheKey(s.modelID, relationKey))
 	}
 	if err := s.Set(ctx, results, m); err != nil {
 		return err
@@ -549,9 +558,6 @@ func (s *natsKVStore) seedOvertaken(
 		if moved[i] {
 			return true, nil
 		}
-	}
-	if s.modelID == "" {
-		return false, nil
 	}
 	entry, err := kv.Get(ctx, ModelMarkerKey)
 	switch {

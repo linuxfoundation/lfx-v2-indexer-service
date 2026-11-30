@@ -391,7 +391,7 @@ JANITOR_ENABLED=true                         # Enable cleanup service (default: 
 OPENFGA_API_URL=                             # e.g. http://localhost:8080; unset makes FGA requests reply transient
 OPENFGA_STORE_NAME=lfx-core                  # Store looked up by name when OPENFGA_STORE_ID is unset
 OPENFGA_STORE_ID=                            # Optional; skips the lookup
-OPENFGA_AUTH_MODEL_ID=                       # Optional; pins writes to this model (default: the store's latest)
+OPENFGA_AUTH_MODEL_ID=                       # Optional; pins writes to this model (default: the store's latest); the FGA cache reads and writes entries only when set to a well-formed model ID
 OPENFGA_LOCK_BUCKET=indexer-fga-locks        # NATS KV bucket with a TTL of at least 60s, for per-object write leases
 
 # Answer lfx.access_check.request and lfx.access_check.read_tuples (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, and CACHE_BACKEND natskv or none)

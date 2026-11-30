@@ -73,7 +73,7 @@ func TestNATSKV_Conformance(t *testing.T) {
 		fresh: func(t *testing.T) contracts.FGACache {
 			name := newBucketName()
 			createBucket(t, js, name)
-			c := newNATSKVStore(js, name, "")
+			c := newNATSKVStore(js, name, testModelA)
 			require.NoError(t, c.connect(testContext(t)))
 			return c
 		},
@@ -82,7 +82,7 @@ func TestNATSKV_Conformance(t *testing.T) {
 			goneJS := connectJetStream(t, gone)
 			name := newBucketName()
 			createBucket(t, goneJS, name)
-			c := newNATSKVStore(goneJS, name, "")
+			c := newNATSKVStore(goneJS, name, testModelA)
 			require.NoError(t, c.connect(testContext(t)))
 			gone.Shutdown()
 			return c
@@ -95,7 +95,7 @@ func TestNATSKV_InvalidationWrittenByFGASyncHidesOlderEntries(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 
 	m, err := c.CurrentMarker(ctx)
@@ -118,11 +118,11 @@ func TestNATSKV_EntryWrittenByFGASyncIsReadable(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 
 	relationKey := RelationKey("project:00000000-0000-4000-8000-000000000001", "writer", "user:example-user")
-	_, err := kv.Put(ctx, CacheKey(relationKey), []byte("true"))
+	_, err := kv.Put(ctx, CacheKey(testModelA, relationKey), []byte("true"))
 	require.NoError(t, err)
 
 	m, err := c.CurrentMarker(ctx)
@@ -140,7 +140,7 @@ func TestNATSKV_InvalidateMarkerIsItsOwnWrite(t *testing.T) {
 		name := newBucketName()
 		kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: name, History: 20, TTL: 3 * time.Hour})
 		require.NoError(t, err)
-		c := newNATSKVStore(js, name, "")
+		c := newNATSKVStore(js, name, testModelA)
 		require.NoError(t, c.connect(ctx))
 
 		// Writer A grants and invalidates; writer B revokes and invalidates
@@ -166,7 +166,7 @@ func TestNATSKV_InvalidateMarkerIsItsOwnWrite(t *testing.T) {
 		ctx := testContext(t)
 		name := newBucketName()
 		kv := createBucket(t, js, name)
-		c := newNATSKVStore(js, name, "")
+		c := newNATSKVStore(js, name, testModelA)
 		require.NoError(t, c.connect(ctx))
 
 		revA, err := kv.Put(ctx, InvalidationKey, []byte("1"))
@@ -191,7 +191,7 @@ func TestNATSKV_SetDoesNotPublishResultsFromBeforeAnInvalidation(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 
 	beforeCheck, err := c.CurrentMarker(ctx)
@@ -202,7 +202,7 @@ func TestNATSKV_SetDoesNotPublishResultsFromBeforeAnInvalidation(t *testing.T) {
 	require.NoError(t, c.Set(ctx, map[string]bool{"obj:8#writer@user:a": true}, beforeCheck))
 
 	// Never written, so a concurrent reader could not have seen it.
-	_, err = kv.History(ctx, CacheKey("obj:8#writer@user:a"))
+	_, err = kv.History(ctx, CacheKey(testModelA, "obj:8#writer@user:a"))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
@@ -211,7 +211,7 @@ func TestNATSKV_SetRemovesResultsWhenInvalidatedDuringTheWrites(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 
 	beforeCheck, err := c.CurrentMarker(ctx)
@@ -223,7 +223,7 @@ func TestNATSKV_SetRemovesResultsWhenInvalidatedDuringTheWrites(t *testing.T) {
 
 	require.NoError(t, c.Set(ctx, map[string]bool{"obj:10#writer@user:a": true}, beforeCheck))
 
-	_, err = kv.Get(ctx, CacheKey("obj:10#writer@user:a"))
+	_, err = kv.Get(ctx, CacheKey(testModelA, "obj:10#writer@user:a"))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound, "the written result was removed")
 }
 
@@ -272,7 +272,7 @@ func newFaultStore(t *testing.T) (*natsKVStore, jetstream.KeyValue, *faultKV) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(testContext(t)))
 	fault := &faultKV{KeyValue: kv}
 	c.kv = fault
@@ -282,7 +282,7 @@ func newFaultStore(t *testing.T) (*natsKVStore, jetstream.KeyValue, *faultKV) {
 func TestNATSKV_SetHidesAWriteThatFailedAfterBeingStored(t *testing.T) {
 	ctx := testContext(t)
 	c, kv, fault := newFaultStore(t)
-	cacheKey := CacheKey("obj:11#writer@user:a")
+	cacheKey := CacheKey(testModelA, "obj:11#writer@user:a")
 	fault.beforePut = func(key string) {
 		if key == cacheKey {
 			_, err := kv.Put(ctx, InvalidationKey, []byte("1"))
@@ -308,7 +308,7 @@ func TestNATSKV_SetHidesAWriteThatFailedAfterBeingStored(t *testing.T) {
 func TestNATSKV_SetRemovesAFailedWriteEvenIfTheMarkerHasNotMoved(t *testing.T) {
 	ctx := testContext(t)
 	c, kv, fault := newFaultStore(t)
-	cacheKey := CacheKey("obj:14#writer@user:a")
+	cacheKey := CacheKey(testModelA, "obj:14#writer@user:a")
 	fault.putErr = func(key string) error {
 		if key == cacheKey {
 			return context.DeadlineExceeded
@@ -335,7 +335,7 @@ func TestNATSKV_SetReportsAFailedMarkerReadAfterHidingTheWrites(t *testing.T) {
 	err = c.Set(ctx, map[string]bool{"obj:15#writer@user:a": true}, beforeCheck)
 	require.Error(t, err, "the store is failing, so the cache must be marked down")
 
-	_, err = kv.Get(ctx, CacheKey("obj:15#writer@user:a"))
+	_, err = kv.Get(ctx, CacheKey(testModelA, "obj:15#writer@user:a"))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound, "the unconfirmed result was still removed")
 }
 
@@ -407,7 +407,7 @@ func TestNATSKV_InvalidateReturnsMarkerOfItsWrite(t *testing.T) {
 	name := newBucketName()
 	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: name, History: 20, TTL: 3 * time.Hour})
 	require.NoError(t, err)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 
 	first, err := invalidate(ctx, c)
@@ -426,11 +426,11 @@ func TestNATSKV_OnlyExactTrueOrFalseIsAResult(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 
 	for _, value := range []string{"1", "T", "TRUE", "yes"} {
-		_, err := kv.Put(ctx, CacheKey("obj:1#writer@user:"+value), []byte(value))
+		_, err := kv.Put(ctx, CacheKey(testModelA, "obj:1#writer@user:"+value), []byte(value))
 		require.NoError(t, err)
 	}
 
@@ -447,7 +447,7 @@ func TestNATSKV_MissingBucketBypassesThenRecovers(t *testing.T) {
 	name := newBucketName()
 	logger, buf := newTestLogger()
 
-	c := newFailSafe(newNATSKVStore(js, name, ""), time.Second, 50*time.Millisecond, logger)
+	c := newFailSafe(newNATSKVStore(js, name, testModelA), time.Second, 50*time.Millisecond, logger)
 	defer c.Close()
 
 	_, err := c.CurrentMarker(ctx)
