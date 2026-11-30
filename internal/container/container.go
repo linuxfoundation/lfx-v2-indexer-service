@@ -457,6 +457,12 @@ func (c *Container) initializeAccessCheck() error {
 	if c.fgaWriter == nil {
 		return fmt.Errorf("ACCESS_CHECK_ENABLED requires the FGA writer: set OPENFGA_API_URL and connect to NATS")
 	}
+	// Without a store ID the writer looks the store up by name in the
+	// background, and every check routed here fails until it is found.
+	// lfx-v2-fga-sync also refuses to start without one.
+	if fga.ConfigFromEnv().StoreID == "" {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires OPENFGA_STORE_ID")
+	}
 	checker, err := c.fgaWriter.Checker()
 	if err != nil {
 		return fmt.Errorf("ACCESS_CHECK_ENABLED requires the FGA writer: %w", err)

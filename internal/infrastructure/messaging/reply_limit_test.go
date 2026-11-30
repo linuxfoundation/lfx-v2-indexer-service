@@ -175,6 +175,60 @@ func TestDrainWithTimeout_StopsReplySubscriptionsFirst(t *testing.T) {
 	}
 }
 
+// A request this replica accepted before the drain has no peer to answer it,
+// so the drain must wait for its reply before closing the connection.
+func TestDrainWithTimeout_WaitsForAcceptedReplies(t *testing.T) {
+	nc := startCoreNATS(t)
+	repo := newDispatchRepo(t, nc)
+	client, err := natsgo.Connect(nc.ConnectedUrl())
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	handler := replyHandlerFunc(func(_ context.Context, _ []byte, _ string, reply func([]byte) error) error {
+		close(started)
+		<-release
+		return reply([]byte("answered"))
+	})
+	require.NoError(t, repo.QueueSubscribeWithReplyLimit(context.Background(), "q", serve("test.reply.inflight", handler), 1))
+	require.NoError(t, nc.Flush())
+
+	answer := make(chan *natsgo.Msg, 1)
+	go func() {
+		msg, err := client.Request("test.reply.inflight", nil, 10*time.Second)
+		if err == nil {
+			answer <- msg
+		}
+		close(answer)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request was not accepted")
+	}
+
+	drained := make(chan error, 1)
+	go func() { drained <- repo.DrainWithTimeout() }()
+	require.Eventually(t, func() bool {
+		repo.mu.RLock()
+		defer repo.mu.RUnlock()
+		return !repo.serveSubs[0].IsValid()
+	}, 5*time.Second, 10*time.Millisecond, "the drain has stopped the subscription")
+	assert.False(t, nc.IsDraining() || nc.IsClosed(), "the connection stays open while a reply is pending")
+
+	close(release)
+	msg, ok := <-answer
+	require.True(t, ok, "the accepted request got no reply")
+	assert.Equal(t, "answered", string(msg.Data))
+	select {
+	case err := <-drained:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the drain did not finish after the reply was sent")
+	}
+}
+
 func TestQueueSubscribeWithReplyLimit_ProcessSpan(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))

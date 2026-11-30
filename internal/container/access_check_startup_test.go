@@ -28,19 +28,28 @@ func TestAccessCheckStartup(t *testing.T) {
 		enabled   bool
 		apiURL    string
 		noNATS    bool
+		noStoreID bool
 		wantError string
 		wantSubs  []string
 	}{
 		{name: "off by default", apiURL: "http://127.0.0.1:1"},
 		{name: "on without OPENFGA_API_URL fails startup", enabled: true, wantError: "ACCESS_CHECK_ENABLED requires the FGA writer"},
 		{name: "on without NATS fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noNATS: true, wantError: "ACCESS_CHECK_ENABLED requires the FGA writer"},
+		{name: "on without OPENFGA_STORE_ID fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noStoreID: true, wantError: "ACCESS_CHECK_ENABLED requires OPENFGA_STORE_ID"},
+		{name: "off without OPENFGA_STORE_ID", apiURL: "http://127.0.0.1:1", noStoreID: true},
 		{name: "on", enabled: true, apiURL: "http://127.0.0.1:1", wantSubs: []string{constants.AccessCheckSubject, constants.ReadTuplesSubject}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.apiURL != "" {
 				t.Setenv("OPENFGA_API_URL", tt.apiURL)
-				t.Setenv("OPENFGA_STORE_ID", "fixture-store")
+			}
+			if tt.apiURL != "" {
+				storeID := "fixture-store"
+				if tt.noStoreID {
+					storeID = ""
+				}
+				t.Setenv("OPENFGA_STORE_ID", storeID)
 			}
 			messaging := mocks.NewMockMessagingRepository()
 			c := &Container{
