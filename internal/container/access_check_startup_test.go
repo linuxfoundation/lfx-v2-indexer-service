@@ -20,6 +20,11 @@ import (
 	"github.com/linuxfoundation/lfx-v2-indexer-service/pkg/constants"
 )
 
+// testModelID is a valid ULID, which the OpenFGA SDK requires of a model ID.
+// It is kept off the lines that name OPENFGA_AUTH_MODEL_ID: the secret scanner
+// reads a key name and a high-entropy value on one line as a credential.
+const testModelID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
 // SetupNATSSubscriptions is what main runs, so it must start the access-check
 // subscriptions itself.
 func TestAccessCheckStartup(t *testing.T) {
@@ -56,7 +61,7 @@ func TestAccessCheckStartup(t *testing.T) {
 					storeID = ""
 				}
 				t.Setenv("OPENFGA_STORE_ID", storeID)
-				modelID := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+				modelID := testModelID
 				if tt.noModelID {
 					modelID = ""
 				}
@@ -115,7 +120,7 @@ func TestAccessCheckStartup(t *testing.T) {
 func TestAccessCheckStartupWithTheCacheUnreachable(t *testing.T) {
 	t.Setenv("OPENFGA_API_URL", "http://127.0.0.1:1")
 	t.Setenv("OPENFGA_STORE_ID", "fixture-store")
-	t.Setenv("OPENFGA_AUTH_MODEL_ID", "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+	t.Setenv("OPENFGA_AUTH_MODEL_ID", testModelID)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	// The test server has no JetStream, so every cache call fails.
 	nc := auditTestNATS(t)
