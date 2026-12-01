@@ -19,4 +19,5 @@ spec:
   ttl: {{ required "openfga.lockBucket.ttl is required: a lease without a TTL never expires" .Values.openfga.lockBucket.ttl }}
   storage: {{ .Values.openfga.lockBucket.storage }}
   replicas: {{ .Values.openfga.lockBucket.replicas }}
+  preventDelete: {{ .Values.openfga.lockBucket.preventDelete | default false }}
 {{- end }}

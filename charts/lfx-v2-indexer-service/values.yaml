@@ -65,6 +65,8 @@ nats:
     creation: true
     # keep preserves the stream during helm uninstall to avoid message loss
     keep: true
+    # preventDelete keeps the stream when the Stream CR is deleted
+    preventDelete: true
     # storage is the storage backend for the stream
     storage: file
     # retention keeps messages up to maxAge
@@ -428,6 +430,8 @@ openfga:
     # existing bucket, whose TTL must be at least 60s
     creation: true
     name: indexer-fga-locks
+    # preventDelete keeps the bucket when the KeyValue CR is deleted
+    preventDelete: true
     # ttl frees the lease of a crashed holder; a lease is held for at most
     # 30s, and below 60s no lease is granted
     ttl: 60s
