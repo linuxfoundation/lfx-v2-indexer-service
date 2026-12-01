@@ -431,3 +431,26 @@ func TestSubjectsOverlap(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfig_JWTActorAudiences(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{name: "unset", value: "", want: nil},
+		{name: "single", value: "lfx-v2-committee-service", want: []string{"lfx-v2-committee-service"}},
+		{name: "trims and drops empty entries", value: " api-a , ,api-b,", want: []string{"api-a", "api-b"}},
+		{name: "only separators", value: " , ", want: nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("JWT_AUDIENCES", "projects-api")
+			t.Setenv("JWT_ACTOR_AUDIENCES", tt.value)
+			cfg, err := LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.JWT.ActorAudiences)
+			assert.Equal(t, []string{"projects-api"}, cfg.JWT.Audiences,
+				"actor audiences must not change the publisher audiences")
+		})
+	}
+}

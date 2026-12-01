@@ -53,14 +53,41 @@ func (c *HeimdallClaims) Validate(ctx context.Context) error {
 // AuthRepository implements the domain AuthRepository interface
 type AuthRepository struct {
 	validator *validator.Validator
-	issuer    string
-	audiences []string // Support multiple audiences
-	logger    *slog.Logger
+	// actorValidator validates audited actor evidence. It differs from validator
+	// only in its audiences, and is validator itself when no actor audiences are
+	// configured.
+	actorValidator *validator.Validator
+	issuer         string
+	audiences      []string // Support multiple audiences
+	actorAudiences []string
+	logger         *slog.Logger
+}
+
+// AuthRepositoryOption configures optional AuthRepository behavior.
+type AuthRepositoryOption func(*authRepositoryOptions)
+
+type authRepositoryOptions struct {
+	actorAudiences []string
+}
+
+// WithActorAudiences sets the audiences accepted for audited actor evidence
+// (ValidateActorToken). Actor evidence is the caller's request token, issued for
+// the publishing service's API audience, so it needs a different audience set
+// from publisher authentication. Publisher authentication (ValidateToken) keeps
+// the repository audiences. Empty means actor evidence uses those audiences too.
+func WithActorAudiences(audiences []string) AuthRepositoryOption {
+	return func(o *authRepositoryOptions) {
+		o.actorAudiences = audiences
+	}
 }
 
 // NewAuthRepository creates a new JWT auth repository
-func NewAuthRepository(issuer string, audiences []string, jwksURL string, clockSkew time.Duration, logger *slog.Logger) (*AuthRepository, error) {
+func NewAuthRepository(issuer string, audiences []string, jwksURL string, clockSkew time.Duration, logger *slog.Logger, opts ...AuthRepositoryOption) (*AuthRepository, error) {
 	authLogger := logging.WithComponent(logger, "auth_repository")
+	var options authRepositoryOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
 
 	// Parse the issuer URL
 	issuerURL, err := url.Parse(issuer)
@@ -107,11 +134,31 @@ func NewAuthRepository(issuer string, audiences []string, jwksURL string, clockS
 		return nil, fmt.Errorf("failed to create JWT validator: %w", err)
 	}
 
+	actorValidator := jwtValidator
+	if len(options.actorAudiences) > 0 {
+		// Same issuer, keys, algorithm, claims and clock skew; only the
+		// accepted audiences differ.
+		actorValidator, err = validator.New(
+			provider.KeyFunc,
+			validator.PS256,
+			issuer,
+			options.actorAudiences,
+			validator.WithCustomClaims(customClaims),
+			validator.WithAllowedClockSkew(clockSkew),
+		)
+		if err != nil {
+			authLogger.Error("Failed to create actor evidence JWT validator", "error", err.Error())
+			return nil, fmt.Errorf("failed to create actor evidence JWT validator: %w", err)
+		}
+	}
+
 	return &AuthRepository{
-		validator: jwtValidator,
-		issuer:    issuer,
-		audiences: audiences, // Store audiences array
-		logger:    authLogger,
+		validator:      jwtValidator,
+		actorValidator: actorValidator,
+		issuer:         issuer,
+		audiences:      audiences, // Store audiences array
+		actorAudiences: options.actorAudiences,
+		logger:         authLogger,
 	}, nil
 }
 
@@ -157,17 +204,18 @@ func (r *AuthRepository) ValidateToken(ctx context.Context, token string) (*cont
 	return principal, nil
 }
 
-// ValidateActorToken uses the existing issuer/audience/signature/time validator
-// but requires Heimdall's explicit principal claim. Unlike legacy dispatch
+// ValidateActorToken uses the issuer/signature/time validator with the actor
+// evidence audiences (the publisher audiences unless WithActorAudiences is set)
+// and requires Heimdall's explicit principal claim. Unlike legacy dispatch
 // authentication, actor evidence must not fall back to sub or log user claims.
 func (r *AuthRepository) ValidateActorToken(ctx context.Context, token string) (*contracts.Principal, error) {
 	if len(token) >= len(constants.BearerPrefix) && strings.EqualFold(token[:len(constants.BearerPrefix)], constants.BearerPrefix) {
 		token = token[len(constants.BearerPrefix):]
 	}
-	if token == "" {
+	if token == "" || r.actorValidator == nil {
 		return nil, fmt.Errorf("invalid actor evidence")
 	}
-	claims, err := r.validator.ValidateToken(ctx, token)
+	claims, err := r.actorValidator.ValidateToken(ctx, token)
 	if err != nil {
 		// Validator failures can contain credential/claim details. They are
 		// intentionally not returned to logs or protocol errors.
@@ -495,6 +543,14 @@ func (r *AuthRepository) GetIssuer() string {
 // GetAudiences returns all JWT audiences
 func (r *AuthRepository) GetAudiences() []string {
 	return r.audiences
+}
+
+// GetActorAudiences returns the audiences accepted for audited actor evidence.
+func (r *AuthRepository) GetActorAudiences() []string {
+	if len(r.actorAudiences) == 0 {
+		return r.audiences
+	}
+	return r.actorAudiences
 }
 
 // Helper methods for security-safe logging

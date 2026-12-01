@@ -48,7 +48,11 @@ binds a validated service principal to a publisher namespace, resource types,
 origins and versioned snapshot schemas. A source must capture and attest both
 historical actor references and may include JWT evidence for each role. The
 indexer verifies matching signed principal claims and stores verification flags;
-missing/invalid evidence is unverified, not rejected. Publishers must not send
+missing/invalid evidence is unverified, not rejected. Add each audited
+publisher's API audience to `jwt.actorAudiences` before enabling it, or its
+actors are all stored unverified; history is immutable, so this cannot be
+repaired afterwards. Do not add those audiences to `jwt.audiences`, which
+authenticates publishers. Publishers must not send
 profiles, identities or flags. The indexer retains only username/email for users;
 service actors have no identity record. See the [actor contract](audit-v2-contract.md#attribution-and-authentication).
 Only admit publisher/resource combinations whose source-owned field allowlist

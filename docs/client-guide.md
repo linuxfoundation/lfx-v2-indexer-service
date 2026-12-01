@@ -114,7 +114,9 @@ approved production snapshot schema or authorization policy.
   business mutation.
 - Supply explicit actor refs and optional `actor_jwt`/`effective_actor_jwt` evidence.
   The indexer checks matching signed principals, then strips JWTs. Missing/expired
-  evidence is unverified, not rejected. Publishers must not send profiles,
+  evidence is unverified, not rejected. Evidence tokens are issued for your API's
+  audience, so the indexer must list that audience in `JWT_ACTOR_AUDIENCES`
+  (chart `jwt.actorAudiences`); otherwise every actor is stored unverified. Publishers must not send profiles,
   identities or verification flags, even as null/false. The indexer retains only
   username/email; history readers resolve name/avatar live. See the actor rules in
   [the audit contract](audit-v2-contract.md#attribution-and-authentication).
