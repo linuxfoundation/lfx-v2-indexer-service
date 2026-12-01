@@ -444,6 +444,48 @@ func (c *Container) initializeApplication() error {
 	}
 
 	c.initializeDelivery()
+	return c.initializeAccessCheck()
+}
+
+// initializeAccessCheck wires the lfx.access_check.* handlers when
+// ACCESS_CHECK_ENABLED is set. Unlike delivery, a missing OpenFGA connection
+// fails startup: a replica in fga-sync's queue group that cannot answer would
+// fail every check routed to it.
+func (c *Container) initializeAccessCheck() error {
+	if !c.Config.AccessCheck.Enabled {
+		return nil
+	}
+	if c.fgaWriter == nil {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires the FGA writer: set OPENFGA_API_URL and connect to NATS")
+	}
+	// Without a store ID the writer looks the store up by name in the
+	// background, and every check routed here fails until it is found.
+	// Without a model ID checks use the latest model, which can differ from
+	// fga-sync's, and NATS KV write-backs skip the model fence.
+	// lfx-v2-fga-sync refuses to start without either.
+	fgaCfg := fga.ConfigFromEnv()
+	if fgaCfg.StoreID == "" {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires OPENFGA_STORE_ID")
+	}
+	if fgaCfg.AuthModelID == "" {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires OPENFGA_AUTH_MODEL_ID")
+	}
+	// fga-sync invalidates only the NATS KV cache, so a Valkey cache would keep
+	// serving answers its tuple writes have revoked.
+	if c.FGACache != nil && c.FGACache.Backend == config.CacheBackendValkey {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires CACHE_BACKEND natskv or none while lfx-v2-fga-sync writes tuples")
+	}
+	checker, err := c.fgaWriter.Checker()
+	if err != nil {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires the FGA writer: %w", err)
+	}
+	c.MessageProcessor.ConfigureAccessCheck(
+		application.NewAccessCheckHandler(checker, c.checkCache(), c.Logger),
+		application.NewReadTuplesHandler(checker, c.Logger),
+	)
+	logging.WithComponent(c.Logger, constants.ComponentContainer).Info("Access check handlers configured",
+		"subjects", []string{constants.AccessCheckSubject, constants.ReadTuplesSubject},
+		"queue", constants.AccessCheckQueue)
 	return nil
 }
 
@@ -453,13 +495,17 @@ func (c *Container) initializeDelivery() {
 	if c.FGAWriter == nil {
 		c.FGAWriter = c.newFGAWriter()
 	}
-	var cache contracts.FGACache
-	if c.FGACache != nil && c.FGACache.Backend != config.CacheBackendNone {
-		cache = c.FGACache
-	}
-	handler := application.NewDeliveryHandler(c.MessageProcessor, c.FGAWriter, cache, c.Config.NATS.RequestTimeout, c.Logger)
+	handler := application.NewDeliveryHandler(c.MessageProcessor, c.FGAWriter, c.checkCache(), c.Config.NATS.RequestTimeout, c.Logger)
 	c.DeliveryDispatcher = application.NewOrderedDispatcher(handler, c.Config.NATS.WorkerCount)
 	c.MessageProcessor.ConfigureDelivery(c.Config.NATS.IndexerIndexSubject, c.DeliveryDispatcher.Dispatch)
+}
+
+// checkCache returns the FGA check cache, or nil when CACHE_BACKEND is none.
+func (c *Container) checkCache() contracts.FGACache {
+	if c.FGACache == nil || c.FGACache.Backend == config.CacheBackendNone {
+		return nil
+	}
+	return c.FGACache
 }
 
 // newFGAWriter builds the OpenFGA writer when OPENFGA_API_URL is set.
@@ -648,6 +694,10 @@ func (c *Container) SetupNATSSubscriptions(ctx context.Context) error {
 
 	if err := c.MessageProcessor.StartDeliverySubscription(ctx); err != nil {
 		return fmt.Errorf("failed to start request/reply index subscription: %w", err)
+	}
+
+	if err := c.MessageProcessor.StartAccessCheckSubscriptions(ctx); err != nil {
+		return fmt.Errorf("failed to start access check subscriptions: %w", err)
 	}
 
 	return nil

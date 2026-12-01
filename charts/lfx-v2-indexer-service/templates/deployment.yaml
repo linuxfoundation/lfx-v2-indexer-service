@@ -49,23 +49,21 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
+    {{- with (omit (.Values.deployment.labels | default dict) "app.kubernetes.io/name") }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- with .Values.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
   replicas: {{ .Values.app.replicas }}
-  # maxSurge: 0 / maxUnavailable: 100% eliminates the overlap window between
-  # old core-NATS pods and new JetStream pods during the migration: all old
-  # pods terminate before any new pod starts, preventing the same message
-  # from being processed twice and emitting duplicate domain events.
-  # TODO: revert to the default rollingUpdate values (maxSurge: 25%,
-  # maxUnavailable: 25%) once the JetStream migration is complete and no
-  # pre-JetStream release will be rolled back through this chart.
+  # New pods start before old ones stop: once the indexer is the only
+  # lfx.access_check.* subscriber, a gap with no pod times callers out.
   strategy:
     rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: "100%"
+      maxSurge: 25%
+      maxUnavailable: 25%
   selector:
     matchLabels:
       app: lfx-v2-indexer-service
@@ -187,6 +185,7 @@ spec:
               value: {{ .Values.openfga.apiUrl | quote }}
             - name: OPENFGA_STORE_NAME
               value: {{ .Values.openfga.storeName | quote }}
+            {{- if not (hasKey (.Values.deployment.labels | default dict) "openfga-store") }}
             {{- with .Values.openfga.storeId }}
             - name: OPENFGA_STORE_ID
               value: {{ . | quote }}
@@ -195,8 +194,11 @@ spec:
             - name: OPENFGA_AUTH_MODEL_ID
               value: {{ . | quote }}
             {{- end }}
+            {{- end }}
             - name: OPENFGA_LOCK_BUCKET
               value: {{ .Values.openfga.lockBucket.name | quote }}
+            - name: ACCESS_CHECK_ENABLED
+              value: {{ .Values.accessCheck.enabled | quote }}
             - name: CACHE_BACKEND
               value: {{ .Values.cache.backend | quote }}
             - name: CACHE_TIMEOUT

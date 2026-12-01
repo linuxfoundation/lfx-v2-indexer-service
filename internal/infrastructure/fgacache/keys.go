@@ -25,6 +25,14 @@ const InvalidationKey = "inv"
 // scoped mode. A missing marker matches every model.
 const ModelMarkerKey = "inv.model"
 
+// MaxRelationKeyBytes equals lfx-v2-fga-sync's maxRelationKeyBytes. The cache
+// key of a relation key this long, "rel." plus unpadded base32, is 1,643
+// bytes, and a KV get or put carries the key in the NATS subject, which the
+// server limits to its max_control_line (4,096 bytes by default); exceeding
+// it closes the connection. OpenFGA's field limits count characters, so they
+// alone do not bound the byte length.
+const MaxRelationKeyBytes = 1024
+
 const (
 	relationKeyPrefix = "rel."
 	typeMarkerPrefix  = "inv.t."
@@ -71,18 +79,26 @@ func scopedMarkerKeys(relationKeys []string) []string {
 		}
 	}
 	for _, relationKey := range relationKeys {
-		object, rest, _ := strings.Cut(relationKey, "#")
-		_, user, _ := strings.Cut(rest, "@")
-		typ, ok := objectType(object)
-		if !ok {
-			continue
-		}
-		add(TypeMarkerKey(typ))
-		if isConcreteUser(user) {
-			add(UserMarkerKey(typ, user))
+		for _, key := range markerKeysFor(relationKey) {
+			add(key)
 		}
 	}
 	return keys
+}
+
+// markerKeysFor returns the scoped markers fga-sync's lookups honor for one
+// relation key: its object type's, then its type and concrete user's.
+func markerKeysFor(relationKey string) []string {
+	object, rest, _ := strings.Cut(relationKey, "#")
+	_, user, _ := strings.Cut(rest, "@")
+	typ, ok := objectType(object)
+	if !ok {
+		return nil
+	}
+	if isConcreteUser(user) {
+		return []string{TypeMarkerKey(typ), UserMarkerKey(typ, user)}
+	}
+	return []string{TypeMarkerKey(typ)}
 }
 
 // objectType returns the type part of an OpenFGA object, or false when the

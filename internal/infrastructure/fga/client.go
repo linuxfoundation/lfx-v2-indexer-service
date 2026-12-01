@@ -26,10 +26,22 @@ var ErrStoreNotResolved = errors.New("openfga store is not resolved yet")
 
 var errStoreNotFound = errors.New("no openfga store has this name")
 
-// fgaClient is the part of the OpenFGA API the tuple store uses.
+// The pool sizes match lfx-v2-fga-sync's. http.DefaultTransport keeps two
+// idle connections per host, so concurrent checks would open and close a
+// connection per request; fga-sync measured that as the dominant cost under
+// load. MaxConnsPerHost covers AccessCheckConcurrency handlers times
+// batchCheckMaxParallelRequests requests each.
+const (
+	httpMaxIdleConns        = 100
+	httpMaxIdleConnsPerHost = 64
+	httpMaxConnsPerHost     = 64
+)
+
+// fgaClient is the part of the OpenFGA API the tuple store and checker use.
 type fgaClient interface {
 	Read(ctx context.Context, req client.ClientReadRequest, options client.ClientReadOptions) (*client.ClientReadResponse, error)
 	Write(ctx context.Context, req client.ClientWriteRequest, options client.ClientWriteOptions) (*client.ClientWriteResponse, error)
+	BatchCheck(ctx context.Context, req client.ClientBatchCheckRequest, options client.BatchCheckOptions) (*openfga.BatchCheckResponse, error)
 }
 
 // sdkClient adds the store id to every request, because the id is only known
@@ -52,7 +64,15 @@ func newSDKClient(apiURL, authModelID string) (*sdkClient, error) {
 }
 
 func newHTTPClient() *http.Client {
-	return &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport), Timeout: httpTimeout}
+	return &http.Client{Transport: otelhttp.NewTransport(newTransport()), Timeout: httpTimeout}
+}
+
+func newTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = httpMaxIdleConns
+	transport.MaxIdleConnsPerHost = httpMaxIdleConnsPerHost
+	transport.MaxConnsPerHost = httpMaxConnsPerHost
+	return transport
 }
 
 func (c *sdkClient) currentStoreID() (*string, error) {
@@ -87,6 +107,21 @@ func (c *sdkClient) Write(
 	}
 	options.StoreId = id
 	return c.sdk.Write(ctx).Body(req).Options(options).Execute()
+}
+
+// BatchCheck leaves the model ID unset in options so the SDK applies the one
+// the client was built with.
+func (c *sdkClient) BatchCheck(
+	ctx context.Context,
+	req client.ClientBatchCheckRequest,
+	options client.BatchCheckOptions,
+) (*openfga.BatchCheckResponse, error) {
+	id, err := c.currentStoreID()
+	if err != nil {
+		return nil, err
+	}
+	options.StoreId = id
+	return c.sdk.BatchCheck(ctx).Body(req).Options(options).Execute()
 }
 
 // findStore returns the id of the one store named name. Several stores with

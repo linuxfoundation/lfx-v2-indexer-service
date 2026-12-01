@@ -395,6 +395,9 @@ OPENFGA_STORE_ID=                            # Optional; skips the lookup
 OPENFGA_AUTH_MODEL_ID=                       # Optional; pins writes to this model (default: the store's latest)
 OPENFGA_LOCK_BUCKET=indexer-fga-locks        # NATS KV bucket with a TTL of at least 60s, for per-object write leases
 
+# Answer lfx.access_check.request and lfx.access_check.read_tuples (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, and CACHE_BACKEND natskv or none)
+ACCESS_CHECK_ENABLED=false
+
 # FGA check cache (off by default; run.sh sets natskv, so set it yourself with make run)
 CACHE_BACKEND=none                           # natskv, valkey or none
 CACHE_BUCKET=fga-sync-cache                  # NATS KV bucket, shared with lfx-v2-fga-sync (natskv)
@@ -473,8 +476,17 @@ for the formulas and first-type bootstrap sequence.
 |----------------|---------|---------|----------------|
 | `lfx.index.>` | V2 resource indexing | `lfx.index.project`, `lfx.index.organization` | Queue group distribution |
 | `lfx.indexer.index.>` | Combined index and FGA request/reply ([contract](docs/indexer-contract.md)) | `lfx.indexer.index.committee` | Queue group distribution |
+| `lfx.access_check.request` | Batch authorization check, when `ACCESS_CHECK_ENABLED=true` | `project:proj-123#viewer@user:alice` | `lfx.fga-sync.queue` |
+| `lfx.access_check.read_tuples` | Direct tuples for a user and object type, when `ACCESS_CHECK_ENABLED=true` | `{"user":"user:alice","object_type":"project"}` | `lfx.fga-sync.queue` |
 
-**Queue Group**: `lfx.indexer.queue`
+**Queue Group**: `lfx.indexer.queue`, except the two access-check subjects
+
+The access-check subjects join lfx-v2-fga-sync's queue group, so while both
+services subscribe each request is answered by one replica of either. Requests
+and replies follow lfx-v2-fga-sync's
+[contract](https://github.com/linuxfoundation/lfx-v2-fga-sync/blob/main/docs/fga-sync-contract.md).
+Check results are read from and written to the FGA check cache when
+`CACHE_BACKEND` is set; a result that failed is never cached.
 
 - **Load Balancing**: Automatic distribution across service instances
 - **Durability**: Messages processed exactly once per queue group

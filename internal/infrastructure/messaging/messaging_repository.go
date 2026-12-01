@@ -38,7 +38,9 @@ type MessagingRepository struct {
 	wg                sync.WaitGroup // tracks all in-flight handler goroutines (core NATS + JetStream)
 	jsWg              sync.WaitGroup // tracks JetStream-only goroutines; waited before conn.Drain()
 	dispatchSubs      []*nats.Subscription
-	dispatchWg        sync.WaitGroup // tracks dispatched requests until they finish; waited before conn.Drain()
+	dispatchWg        sync.WaitGroup       // tracks dispatched requests until they finish; waited before conn.Drain()
+	serveSubs         []*nats.Subscription // QueueSubscribeWithReplyLimit subscriptions; stopped first on drain
+	serveWg           sync.WaitGroup       // tracks serve handlers until they reply; waited before conn.Drain()
 	drainTimeout      time.Duration
 	isShuttingDown    bool
 	pendingMsgLimit   int
@@ -249,13 +251,41 @@ func (r *MessagingRepository) QueueSubscribe(ctx context.Context, subject string
 func (r *MessagingRepository) QueueSubscribeWithReply(ctx context.Context, subject string, queue string, handler contracts.MessageHandlerWithReply) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	_, err := r.queueSubscribeWithReply(ctx, subject, queue, handler, r.sem, nil)
+	return err
+}
 
+// QueueSubscribeWithReplyLimit gives subs one pool of limit workers, so these
+// handlers neither wait for nor starve the shared indexing workers. The
+// service context is cancelled before the drain, and a handler that inherited
+// it would fail every request a queue-group peer could have answered.
+func (r *MessagingRepository) QueueSubscribeWithReplyLimit(ctx context.Context, queue string, subs []contracts.ReplySubscription, limit int) error {
+	if limit <= 0 {
+		return fmt.Errorf("cannot queue subscribe with reply in %s: limit %d must be positive", queue, limit)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sem := make(chan struct{}, limit)
+	for _, s := range subs {
+		sub, err := r.queueSubscribeWithReply(context.WithoutCancel(ctx), s.Subject, queue, s.Handler, sem, &r.serveWg)
+		if err != nil {
+			return err
+		}
+		r.serveSubs = append(r.serveSubs, sub)
+	}
+	return nil
+}
+
+// queueSubscribeWithReply must be called with r.mu held. served, when not nil,
+// also tracks each handler; it must only be waited on once the subscription
+// has stopped delivering.
+func (r *MessagingRepository) queueSubscribeWithReply(ctx context.Context, subject string, queue string, handler contracts.MessageHandlerWithReply, sem chan struct{}, served *sync.WaitGroup) (*nats.Subscription, error) {
 	if r.isShuttingDown {
-		return fmt.Errorf("cannot queue subscribe with reply to %s: repository is shutting down", subject)
+		return nil, fmt.Errorf("cannot queue subscribe with reply to %s: repository is shutting down", subject)
 	}
 
 	if !r.IsConnected() {
-		return fmt.Errorf("cannot queue subscribe with reply to %s: NATS connection not available", subject)
+		return nil, fmt.Errorf("cannot queue subscribe with reply to %s: NATS connection not available", subject)
 	}
 
 	r.logger.InfoContext(ctx, "Creating NATS queue subscription with reply", "subject", subject, "queue", queue)
@@ -270,10 +300,16 @@ func (r *MessagingRepository) QueueSubscribeWithReply(ctx context.Context, subje
 		replySubject := msg.Reply
 
 		r.wg.Add(1)
-		r.sem <- struct{}{}
+		if served != nil {
+			served.Add(1)
+		}
+		sem <- struct{}{}
 		go func() {
 			defer func() {
-				<-r.sem
+				<-sem
+				if served != nil {
+					served.Done()
+				}
 				r.wg.Done()
 			}()
 
@@ -312,19 +348,19 @@ func (r *MessagingRepository) QueueSubscribeWithReply(ctx context.Context, subje
 	sub, err := r.conn.QueueSubscribe(subject, queue, natsHandler)
 	if err != nil {
 		r.logger.Error("Failed to queue subscribe with reply to NATS", "subject", subject, "queue", queue, "error", err.Error())
-		return fmt.Errorf("failed to queue subscribe with reply to subject %s with queue %s: %w", subject, queue, err)
+		return nil, fmt.Errorf("failed to queue subscribe with reply to subject %s with queue %s: %w", subject, queue, err)
 	}
 
 	if err := sub.SetPendingLimits(r.pendingMsgLimit, r.pendingBytesLimit); err != nil {
 		_ = sub.Unsubscribe()
-		return fmt.Errorf("failed to set pending limits on subscription %s: %w", subject, err)
+		return nil, fmt.Errorf("failed to set pending limits on subscription %s: %w", subject, err)
 	}
 
 	// Store the subscription for cleanup
 	r.subscriptions = append(r.subscriptions, sub)
 
 	r.logger.Info("NATS queue subscription with reply created successfully", "subject", subject, "queue", queue)
-	return nil
+	return sub, nil
 }
 
 // publishReply sends a reply in a Producer span and injects its trace context.
@@ -495,24 +531,25 @@ func (r *MessagingRepository) waitForHandlers(timeout time.Duration) bool {
 	}
 }
 
-// stopDispatch stops the dispatch subscriptions from accepting new requests.
-// A closed or draining connection has already stopped them.
-func (r *MessagingRepository) stopDispatch(subs []*nats.Subscription) {
+// stopAccepting stops subs from accepting new requests; requests already
+// delivered still run. A closed or draining connection has already stopped
+// them.
+func (r *MessagingRepository) stopAccepting(subs []*nats.Subscription) {
 	if r.conn == nil || r.conn.IsClosed() || r.conn.IsDraining() {
 		return
 	}
 	for _, sub := range subs {
 		if err := sub.Drain(); err != nil {
-			r.logger.Warn("Failed to drain dispatch subscription", "subject", sub.Subject, "error", err.Error())
+			r.logger.Warn("Failed to drain subscription", "subject", sub.Subject, "error", err.Error())
 		}
 	}
 }
 
-// waitDispatch waits, bounded by deadline, for every dispatched request to
+// waitAccepted waits, bounded by deadline, for every request subs accepted to
 // finish, whatever the connection state, because accepted work outlives it.
 // The wait starts only once each subscription has stopped delivering, so no
-// dispatchWg.Add can race it.
-func (r *MessagingRepository) waitDispatch(subs []*nats.Subscription, deadline time.Time) {
+// wg.Add can race it.
+func (r *MessagingRepository) waitAccepted(subs []*nats.Subscription, wg *sync.WaitGroup, deadline time.Time) {
 	if len(subs) == 0 {
 		return
 	}
@@ -523,13 +560,13 @@ func (r *MessagingRepository) waitDispatch(subs []*nats.Subscription, deadline t
 	}
 	done := make(chan struct{})
 	go func() {
-		r.dispatchWg.Wait()
+		wg.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(time.Until(deadline)):
-		r.logger.Warn("Timed out waiting for dispatched requests to finish")
+		r.logger.Warn("Timed out waiting for accepted requests to finish", "subscriptions", len(subs))
 	}
 }
 
@@ -560,6 +597,7 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	r.isShuttingDown = true
 	totalSubscriptions := len(r.subscriptions)
 	dispatchSubs := r.dispatchSubs
+	serveSubs := r.serveSubs
 	consumeContexts := r.consumeContexts
 	r.consumeContexts = nil
 	r.mu.Unlock()
@@ -570,8 +608,10 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	deadline := time.Now().Add(r.drainTimeout)
 
 	// Stop accepting dispatch requests before any wait, so a request cannot
-	// arrive late and find the shared deadline already spent.
-	r.stopDispatch(dispatchSubs)
+	// arrive late and find the shared deadline already spent. Queue-group
+	// peers answer the serve subscriptions' requests from here on.
+	r.stopAccepting(serveSubs)
+	r.stopAccepting(dispatchSubs)
 
 	// Phase 1: Stop JetStream consumers and wait for each one to fully close.
 	//
@@ -608,9 +648,11 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	// (cc.Closed() returned above) so no new jsWg.Add(1) calls can fire.
 	jsWorkersTimedOut := r.waitForJetStreamWorkers(time.Until(deadline))
 
-	// Dispatched requests reply and publish post-indexing events after their
-	// NATS callback returns, so they too must finish before conn.Drain().
-	r.waitDispatch(dispatchSubs, deadline)
+	// Dispatched requests and serve handlers reply after their NATS callback
+	// returns, so they too must finish before conn.Drain(): once it reaches
+	// draining publishes, a reply fails and the requester times out.
+	r.waitAccepted(dispatchSubs, &r.dispatchWg, deadline)
+	r.waitAccepted(serveSubs, &r.serveWg, deadline)
 
 	r.logger.Info("Starting NATS graceful drain sequence", "timeout", r.drainTimeout, "subscriptions", totalSubscriptions)
 

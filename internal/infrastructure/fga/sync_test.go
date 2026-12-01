@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+
+	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/fgacache"
 )
 
 func TestRelationsMap(t *testing.T) {
@@ -269,6 +271,27 @@ func TestSyncObjectTuples_SeedKeys(t *testing.T) {
 	// The tuple that already existed was not written, the skipped one was not
 	// stored, and the project reference does not resolve to a user.
 	assert.Equal(t, []string{"committee:c1#member@user:alice", "committee:c1#viewer@user:*"}, result.seedKeys)
+}
+
+// OpenFGA's limits count characters, so a stored tuple can have a relation
+// key whose cache key would close the NATS connection; it is written but not
+// seeded.
+func TestSyncObjectTuples_SeedKeysStayWithinTheKeyLimit(t *testing.T) {
+	m := new(mockFGAClient)
+	m.On("Read", mock.Anything, readFor("committee:c1"), mock.Anything).Return(tuplesResponse(), nil).Once()
+	m.On("Write", mock.Anything, mock.Anything, mock.Anything).Return(&client.ClientWriteResponse{}, nil).Once()
+	atLimit := "user:x" + strings.Repeat("é", 499)
+	overLimit := "user:xx" + strings.Repeat("é", 499)
+	require.Len(t, fgacache.RelationKey("committee:c1", "member", atLimit), fgacache.MaxRelationKeyBytes)
+
+	result, err := newTestStore(m).syncObjectTuples(context.Background(), "committee:c1", []client.ClientTupleKey{
+		{User: atLimit, Relation: "member"},
+		{User: overLimit, Relation: "member"},
+	})
+
+	require.NoError(t, err)
+	assert.Len(t, result.writes, 2)
+	assert.Equal(t, []string{"committee:c1#member@" + atLimit}, result.seedKeys)
 }
 
 func TestSyncObjectTuples_NothingToDoSkipsTheWrite(t *testing.T) {

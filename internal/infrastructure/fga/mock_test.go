@@ -39,6 +39,17 @@ func (m *mockFGAClient) Write(
 	return args.Get(0).(*client.ClientWriteResponse), args.Error(1)
 }
 
+func (m *mockFGAClient) BatchCheck(
+	ctx context.Context,
+	req client.ClientBatchCheckRequest,
+	options client.BatchCheckOptions,
+) (*openfga.BatchCheckResponse, error) {
+	args := m.Called(ctx, req, options)
+	//nolint:errcheck // the error is passed through to the caller
+	resp, _ := args.Get(0).(*openfga.BatchCheckResponse)
+	return resp, args.Error(1)
+}
+
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
