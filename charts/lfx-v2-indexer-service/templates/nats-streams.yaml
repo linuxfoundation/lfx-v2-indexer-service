@@ -39,6 +39,7 @@ spec:
   storage: {{ .Values.nats.stream_index_events.storage }}
   replicas: {{ .Values.nats.stream_index_events.replicas }}
   compression: {{ .Values.nats.stream_index_events.compression }}
+  preventDelete: {{ .Values.nats.stream_index_events.preventDelete | default false }}
   # Rollback trade-off: when rolling back to a pre-JetStream release the durable
   # consumer remains on the NATS server and accumulates messages while old pods
   # process live traffic through core NATS. On the next re-upgrade the consumer
