@@ -96,7 +96,7 @@ func TestNATSKV_Identity(t *testing.T) {
 	runIdentityConformance(t, func(t *testing.T) identityBackend {
 		name := newBucketName()
 		createBucket(t, js, name)
-		return newNATSKVStore(js, name, "")
+		return newNATSKVStore(js, name, testModelA)
 	})
 }
 
@@ -147,7 +147,7 @@ func TestIdentityKey(t *testing.T) {
 	key, err := identityKey("testuser01")
 	require.NoError(t, err)
 	assert.Equal(t, "identity.ORSXG5DVONSXEMBR", key)
-	assert.NotEqual(t, CacheKey("testuser01"), key)
+	assert.NotEqual(t, CacheKey(testModelA, "testuser01"), key)
 	for _, principal := range []string{"", "user:testuser01", "test user", "testuser@clients", "testuser\n", "é", strings.Repeat("x", 257)} {
 		_, err := identityKey(principal)
 		assert.EqualError(t, err, "invalid identity principal")
@@ -159,7 +159,7 @@ func TestNATSKV_IdentityExpiry(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	s := newNATSKVStore(js, name, "")
+	s := newNATSKVStore(js, name, testModelA)
 	key, err := identityKey("testuser01")
 	require.NoError(t, err)
 	for _, found := range []bool{false, true} {

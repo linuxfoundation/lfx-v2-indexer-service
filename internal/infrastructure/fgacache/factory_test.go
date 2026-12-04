@@ -89,3 +89,26 @@ func TestNew_ValkeyWithNothingListeningStillStarts(t *testing.T) {
 	assert.ErrorIs(t, err, contracts.ErrCacheBypassed)
 	require.Eventually(t, func() bool { return buf.warnCount() > 0 }, 2*time.Second, 5*time.Millisecond)
 }
+
+func TestNew_WarnsWhenEntriesAreUnused(t *testing.T) {
+	s := startJetStream(t)
+	nc, err := natsgo.Connect(s.ClientURL())
+	require.NoError(t, err)
+	defer nc.Close()
+	js := connectJetStream(t, s)
+
+	for modelID, wantWarn := range map[string]bool{"": true, "fixture-model": true, testModelA: false} {
+		t.Run(modelID, func(t *testing.T) {
+			cfg := cacheConfig(config.CacheBackendNATSKV)
+			cfg.AuthModelID = modelID
+			createBucket(t, js, cfg.Bucket)
+
+			logger, buf := newTestLogger()
+			c := New(cfg, nc, logger)
+			defer c.Close()
+
+			assert.Equal(t, config.CacheBackendNATSKV, c.Backend, "the cache still records invalidations")
+			assert.Equal(t, wantWarn, buf.warnCount() > 0)
+		})
+	}
+}

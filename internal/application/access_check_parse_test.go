@@ -139,7 +139,7 @@ func TestParseCheckRequestSplitsOnTheFirstSeparators(t *testing.T) {
 // server's default 4096-byte control-line limit, even for a direct get, whose
 // subject carries the key.
 func TestCacheKeyBoundForLongestAcceptedLine(t *testing.T) {
-	const maxKeyBytes = 1643 // "rel." + unpadded base32 of maxCheckLineBytes
+	const maxKeyBytes = 1670 // "rel." + model ID + "." + unpadded base32 of maxCheckLineBytes
 	require.Equal(t, fgacache.MaxRelationKeyBytes, maxCheckLineBytes, "the write path seeds only keys an access check accepts")
 	directGetPrefix := "$JS.API.DIRECT.GET.KV_fga-sync-cache."
 	lines := map[string]string{
@@ -152,7 +152,7 @@ func TestCacheKeyBoundForLongestAcceptedLine(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			request, err := parseCheckRequest([]byte(l))
 			require.NoError(t, err, "line must be accepted")
-			key := fgacache.CacheKey(request.RelationKey())
+			key := fgacache.CacheKey(testModelID, request.RelationKey())
 			assert.LessOrEqual(t, len(key), maxKeyBytes)
 			assert.Less(t, len(directGetPrefix+key), 4096/2)
 		})

@@ -75,7 +75,7 @@ func TestNATSKV_SeedHonorsFGASyncScopedMarkers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			seeded, err := seedAfterWrite(t, "", tt.prepare, tt.during)
+			seeded, err := seedAfterWrite(t, testModelA, tt.prepare, tt.during)
 			assert.Equal(t, tt.seeded, seeded)
 			if tt.seeded {
 				assert.NoError(t, err)
@@ -95,10 +95,9 @@ func TestNATSKV_SeedHonorsFGASyncModelMarker(t *testing.T) {
 		prepare func(context.Context, jetstream.KeyValue)
 		seeded  bool
 	}{
-		{name: "pinned, another model announced", modelID: "model-a", prepare: putMarker(ModelMarkerKey, "model-b")},
-		{name: "pinned, same model announced", modelID: "model-a", prepare: putMarker(ModelMarkerKey, "model-a"), seeded: true},
-		{name: "pinned, no model announced", modelID: "model-a", seeded: true},
-		{name: "unpinned writes with the latest model", prepare: putMarker(ModelMarkerKey, "model-b"), seeded: true},
+		{name: "pinned, another model announced", modelID: testModelA, prepare: putMarker(ModelMarkerKey, testModelB)},
+		{name: "pinned, same model announced", modelID: testModelA, prepare: putMarker(ModelMarkerKey, testModelA), seeded: true},
+		{name: "pinned, no model announced", modelID: testModelA, seeded: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -120,7 +119,7 @@ func TestNATSKV_SeedStaysBlockedWhenAnotherModelsMarkerGoesMissing(t *testing.T)
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "model-a")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 	seed := func() error {
 		before, err := c.CurrentMarker(ctx)
@@ -130,13 +129,13 @@ func TestNATSKV_SeedStaysBlockedWhenAnotherModelsMarkerGoesMissing(t *testing.T)
 		return c.Seed(ctx, []string{seededKey}, m)
 	}
 
-	putMarker(ModelMarkerKey, "model-b")(ctx, kv)
+	putMarker(ModelMarkerKey, testModelB)(ctx, kv)
 	require.ErrorIs(t, seed(), errSeedOvertaken)
 
 	require.NoError(t, kv.Delete(ctx, ModelMarkerKey))
 	require.ErrorIs(t, seed(), errSeedOvertaken, "a missing marker after another model was seen")
 
-	putMarker(ModelMarkerKey, "model-a")(ctx, kv)
+	putMarker(ModelMarkerKey, testModelA)(ctx, kv)
 	require.NoError(t, seed())
 
 	require.NoError(t, kv.Delete(ctx, ModelMarkerKey))
@@ -146,7 +145,7 @@ func TestNATSKV_SeedStaysBlockedWhenAnotherModelsMarkerGoesMissing(t *testing.T)
 // Concurrent seed checks can record their inv.model reads out of order; a
 // read of an older revision must not lift a block set by a newer one.
 func TestNATSKV_OlderModelObservationDoesNotLiftTheBlock(t *testing.T) {
-	c := newNATSKVStore(nil, "", "model-a")
+	c := newNATSKVStore(nil, "", testModelA)
 	c.observeModel(5, true)
 	c.observeModel(4, false)
 	assert.True(t, c.sawOtherModel)
@@ -162,7 +161,7 @@ func TestNATSKV_SeedRemovesEntriesWhenAMarkerMovesDuringItsWrites(t *testing.T) 
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 	c.afterWrites = func() { putMarker(TypeMarkerKey("project"), "1")(ctx, kv) }
 
@@ -172,7 +171,7 @@ func TestNATSKV_SeedRemovesEntriesWhenAMarkerMovesDuringItsWrites(t *testing.T) 
 	require.NoError(t, err)
 	require.ErrorIs(t, c.Seed(ctx, []string{seededKey}, m), errSeedOvertaken)
 
-	_, err = kv.Get(ctx, CacheKey(seededKey))
+	_, err = kv.Get(ctx, CacheKey(testModelA, seededKey))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
@@ -193,7 +192,7 @@ func TestNATSKV_SeedSkipsWhenAScopedMarkerCannotBeRead(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 	before, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
@@ -205,7 +204,7 @@ func TestNATSKV_SeedSkipsWhenAScopedMarkerCannotBeRead(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errSeedOvertaken, "an unreadable marker is a store error, not an overtaken seed")
 
-	_, err = kv.Get(ctx, CacheKey(seededKey))
+	_, err = kv.Get(ctx, CacheKey(testModelA, seededKey))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
@@ -230,7 +229,7 @@ func TestNATSKV_SeedRemovesEntriesWhenAMarkerCannotBeReadAfterItsWrites(t *testi
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c := newNATSKVStore(js, name, "")
+	c := newNATSKVStore(js, name, testModelA)
 	require.NoError(t, c.connect(ctx))
 	before, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
@@ -242,7 +241,7 @@ func TestNATSKV_SeedRemovesEntriesWhenAMarkerCannotBeReadAfterItsWrites(t *testi
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errSeedOvertaken, "an unreadable marker is a store error, not an overtaken seed")
 
-	_, err = kv.Get(ctx, CacheKey(seededKey))
+	_, err = kv.Get(ctx, CacheKey(testModelA, seededKey))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
@@ -253,7 +252,7 @@ func TestFailSafe_SeedOvertakenByAScopedMarkerIsCounted(t *testing.T) {
 	js := connectJetStream(t, startJetStream(t))
 	name := newBucketName()
 	kv := createBucket(t, js, name)
-	c, reader := newMeteredFailSafe(t, newNATSKVStore(js, name, ""))
+	c, reader := newMeteredFailSafe(t, newNATSKVStore(js, name, testModelA))
 
 	before, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)

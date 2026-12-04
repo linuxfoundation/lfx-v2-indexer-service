@@ -584,8 +584,14 @@ entry written over one would undo it. Once `inv.model` has named another
 model, the entries stay skipped while the marker is missing, until it names
 the pinned model again or the indexer restarts. Under the same conditions, or
 when `inv.model` cannot be read, access checks serve no cached result and ask
-OpenFGA instead, because an entry does not record the model it was computed
-under.
+OpenFGA instead, so reads stop exactly when writes do.
+
+Each cache entry's key carries the authorization model it was answered under
+(`rel.<model>.<base32 of object#relation@user>`, the format fga-sync uses), so
+an answer computed under one model is never read under another. The markers
+carry no model and make the entries of every model stale. Without a
+well-formed `OPENFGA_AUTH_MODEL_ID` the indexer reads and writes no entries,
+logs a warning at startup, and still records invalidations.
 
 ### Moving from `lfx.fga-sync.*`
 

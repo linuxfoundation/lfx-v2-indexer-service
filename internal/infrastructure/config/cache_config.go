@@ -32,8 +32,9 @@ type CacheConfig struct {
 	Bucket        string        `json:"bucket"`
 	TTL           time.Duration `json:"ttl"`
 	// AuthModelID is the authorization model the FGA writer pins, from
-	// OPENFGA_AUTH_MODEL_ID. When set, NATS KV seeds are skipped while
-	// lfx-v2-fga-sync has announced another model.
+	// OPENFGA_AUTH_MODEL_ID. It scopes every cache entry key, so without a
+	// well-formed one the cache reads and writes no entries. NATS KV seeds are
+	// also skipped while lfx-v2-fga-sync has announced another model.
 	AuthModelID string `json:"auth_model_id"`
 
 	ValkeyAddr     string `json:"valkey_addr"`

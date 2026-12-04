@@ -43,7 +43,7 @@ func countPuts(c *natsKVStore) *atomic.Int32 {
 // putEntry writes a cached result as fga-sync does.
 func putEntry(t *testing.T, kv jetstream.KeyValue, relationKey string, allowed bool) {
 	t.Helper()
-	_, err := kv.Put(testContext(t), CacheKey(relationKey), []byte(fmt.Sprint(allowed)))
+	_, err := kv.Put(testContext(t), CacheKey(testModelA, relationKey), []byte(fmt.Sprint(allowed)))
 	require.NoError(t, err)
 }
 
@@ -63,7 +63,7 @@ func TestNATSKV_GetHonorsFGASyncScopedMarkers(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := testContext(t)
-			c, kv := newScopedStore(t, "")
+			c, kv := newScopedStore(t, testModelA)
 			putEntry(t, kv, scopedKey, true)
 			putMarker(tt.marker, "1")(ctx, kv)
 
@@ -82,7 +82,7 @@ func TestNATSKV_GetHonorsFGASyncScopedMarkers(t *testing.T) {
 
 func TestNATSKV_GetServesAnEntryWrittenAfterItsMarkers(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	putMarker(TypeMarkerKey("project"), "1")(ctx, kv)
 	putMarker(UserMarkerKey("project", "user:example-user"), "1")(ctx, kv)
 	putEntry(t, kv, scopedKey, false)
@@ -98,7 +98,7 @@ func TestNATSKV_GetServesAnEntryWrittenAfterItsMarkers(t *testing.T) {
 // OpenFGA rather than the cache; keys it does not apply to are still served.
 func TestNATSKV_GetTreatsAnUnreadableScopedMarkerAsStale(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	unscoped := "bad type:1#writer@user:example-user"
 	putEntry(t, kv, scopedKey, true)
 	putEntry(t, kv, unscoped, true)
@@ -133,7 +133,7 @@ func (kv *concurrencyKV) Get(ctx context.Context, key string) (jetstream.KeyValu
 
 func TestNATSKV_GetReadsInParallelUpToTheLookupLimit(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	keys := make([]string, 300)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("project:p%d#writer@user:u%d", i, i)
@@ -163,7 +163,7 @@ func TestNATSKV_SetSkipsWhenAScopedMarkerMovedSinceTheMarkerWasRead(t *testing.T
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := testContext(t)
-			c, kv := newScopedStore(t, "")
+			c, kv := newScopedStore(t, testModelA)
 			m, err := c.CurrentMarker(ctx)
 			require.NoError(t, err)
 			putMarker(tt.marker, "1")(ctx, kv)
@@ -172,7 +172,7 @@ func TestNATSKV_SetSkipsWhenAScopedMarkerMovedSinceTheMarkerWasRead(t *testing.T
 			require.NoError(t, c.Set(ctx, map[string]bool{scopedKey: true}, m))
 
 			assert.Zero(t, puts.Load(), "nothing was written")
-			_, err = kv.Get(ctx, CacheKey(scopedKey))
+			_, err = kv.Get(ctx, CacheKey(testModelA, scopedKey))
 			assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 		})
 	}
@@ -180,7 +180,7 @@ func TestNATSKV_SetSkipsWhenAScopedMarkerMovedSinceTheMarkerWasRead(t *testing.T
 
 func TestNATSKV_SetKeepsResultsWhenOnlyUnrelatedMarkersMoved(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	m, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
 	putMarker(TypeMarkerKey("committee"), "1")(ctx, kv)
@@ -197,7 +197,7 @@ func TestNATSKV_SetKeepsResultsWhenOnlyUnrelatedMarkersMoved(t *testing.T) {
 // came after it, so any existing one blocks the write.
 func TestNATSKV_SetWithoutAStartSequenceSkipsWhenAScopedMarkerExists(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	putMarker(TypeMarkerKey("project"), "1")(ctx, kv)
 	m, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
@@ -206,14 +206,14 @@ func TestNATSKV_SetWithoutAStartSequenceSkipsWhenAScopedMarkerExists(t *testing.
 	require.NoError(t, c.Set(ctx, map[string]bool{scopedKey: true}, m.WithStartSeq(0)))
 
 	assert.Zero(t, puts.Load(), "nothing was written")
-	_, err = kv.Get(ctx, CacheKey(scopedKey))
+	_, err = kv.Get(ctx, CacheKey(testModelA, scopedKey))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
 func TestNATSKV_SetSkipsWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "model-a")
-	putMarker(ModelMarkerKey, "model-b")(ctx, kv)
+	c, kv := newScopedStore(t, testModelA)
+	putMarker(ModelMarkerKey, testModelB)(ctx, kv)
 	m, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
 	puts := countPuts(c)
@@ -221,12 +221,11 @@ func TestNATSKV_SetSkipsWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
 	require.NoError(t, c.Set(ctx, map[string]bool{scopedKey: true}, m))
 
 	assert.Zero(t, puts.Load(), "nothing was written")
-	_, err = kv.Get(ctx, CacheKey(scopedKey))
+	_, err = kv.Get(ctx, CacheKey(testModelA, scopedKey))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 }
 
-// An entry does not record its model, so one fga-sync wrote under another
-// model must not be served.
+// Reads stop under the same inv.model conditions as Set and Seed.
 func TestNATSKV_GetServesNothingWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -235,11 +234,11 @@ func TestNATSKV_GetServesNothingWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
 		failModel bool
 		wantHit   bool
 	}{
-		{name: "pinned, another model announced", modelID: "model-a", prepare: putMarker(ModelMarkerKey, "model-b")},
-		{name: "pinned, same model announced", modelID: "model-a", prepare: putMarker(ModelMarkerKey, "model-a"), wantHit: true},
-		{name: "pinned, no model announced", modelID: "model-a", wantHit: true},
-		{name: "pinned, model marker unreadable", modelID: "model-a", failModel: true},
-		{name: "unpinned reads with the latest model", prepare: putMarker(ModelMarkerKey, "model-b"), wantHit: true},
+		{name: "pinned, another model announced", modelID: testModelA, prepare: putMarker(ModelMarkerKey, testModelB)},
+		{name: "pinned, same model announced", modelID: testModelA, prepare: putMarker(ModelMarkerKey, testModelA), wantHit: true},
+		{name: "pinned, no model announced", modelID: testModelA, wantHit: true},
+		{name: "pinned, model marker unreadable", modelID: testModelA, failModel: true},
+		{name: "unpinned serves nothing", prepare: putMarker(ModelMarkerKey, testModelA)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -271,12 +270,12 @@ func TestNATSKV_GetServesNothingWhenFGASyncAnnouncedAnotherModel(t *testing.T) {
 // off, as it keeps seeds off.
 func TestNATSKV_GetStaysOffAfterTheModelMarkerExpires(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "model-a")
+	c, kv := newScopedStore(t, testModelA)
 	putEntry(t, kv, scopedKey, true)
 	m, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
 
-	putMarker(ModelMarkerKey, "model-b")(ctx, kv)
+	putMarker(ModelMarkerKey, testModelB)(ctx, kv)
 	got, err := c.Get(ctx, []string{scopedKey}, m)
 	require.NoError(t, err)
 	assert.Empty(t, got)
@@ -286,7 +285,7 @@ func TestNATSKV_GetStaysOffAfterTheModelMarkerExpires(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got, "still off after the marker is gone")
 
-	putMarker(ModelMarkerKey, "model-a")(ctx, kv)
+	putMarker(ModelMarkerKey, testModelA)(ctx, kv)
 	got, err = c.Get(ctx, []string{scopedKey}, m)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{scopedKey: true}, got, "back on once this model is announced again")
@@ -303,7 +302,7 @@ func TestNATSKV_SetRemovesResultsWhenAScopedMarkerMovesDuringItsWrites(t *testin
 
 	require.NoError(t, c.Set(ctx, map[string]bool{scopedKey: true}, m))
 
-	_, err = kv.Get(ctx, CacheKey(scopedKey))
+	_, err = kv.Get(ctx, CacheKey(testModelA, scopedKey))
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 	_, err = kv.Get(ctx, InvalidationKey)
 	assert.ErrorIs(t, err, jetstream.ErrKeyNotFound, "inv is not written when the removal succeeds")
@@ -330,7 +329,7 @@ func TestNATSKV_SetRewritesInvWhenAScopedMarkerMovesAndRemovalFails(t *testing.T
 // Writing a large batch one key at a time outlasts the cache timeout, and the
 // fail-safe then takes the cache down for the whole replica.
 func TestNATSKV_SetWritesALargeBatchInParallel(t *testing.T) {
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	m, err := c.CurrentMarker(testContext(t))
 	require.NoError(t, err)
 	results := make(map[string]bool, 400)
@@ -385,7 +384,7 @@ func (kv *gatedKV) Get(ctx context.Context, key string) (jetstream.KeyValueEntry
 // since every replica's cache traffic lands on one single-node bucket.
 func TestNATSKV_ConcurrentCallsShareTheStoreOperationBudget(t *testing.T) {
 	ctx := testContext(t)
-	c, kv := newScopedStore(t, "")
+	c, kv := newScopedStore(t, testModelA)
 	m, err := c.CurrentMarker(ctx)
 	require.NoError(t, err)
 	gated := &gatedKV{KeyValue: kv, release: make(chan struct{})}

@@ -10,12 +10,21 @@ import (
 	"testing"
 )
 
+// testModelA and testModelB are well-formed authorization model IDs.
+const (
+	testModelA = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	testModelB = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+)
+
 // The fixture file is byte-identical to lfx-v2-fga-sync's
 // testdata/cache_key_golden.json; both repositories must produce these keys.
+// A case's model_id, when present, replaces the top-level one.
 type goldenFixtures struct {
 	InvalidationKey string `json:"invalidation_key"`
+	ModelID         string `json:"model_id"`
 	Cases           []struct {
 		Name     string `json:"name"`
+		ModelID  string `json:"model_id"`
 		Object   string `json:"object"`
 		Relation string `json:"relation"`
 		User     string `json:"user"`
@@ -41,11 +50,35 @@ func TestCacheKeyGolden(t *testing.T) {
 	}
 	for _, tc := range fixtures.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			got := CacheKey(RelationKey(tc.Object, tc.Relation, tc.User))
+			modelID := fixtures.ModelID
+			if tc.ModelID != "" {
+				modelID = tc.ModelID
+			}
+			got := CacheKey(modelID, RelationKey(tc.Object, tc.Relation, tc.User))
 			if got != tc.Want {
 				t.Errorf("CacheKey = %q, want %q", got, tc.Want)
 			}
 		})
+	}
+}
+
+func TestWellFormedModelID(t *testing.T) {
+	tests := map[string]bool{
+		testModelA:                    true,
+		testModelB:                    true,
+		"":                            false,
+		"fixture-model":               false,
+		"01arz3ndektsv4rrffq69g5fav":  false,
+		"81ARZ3NDEKTSV4RRFFQ69G5FAV":  false,
+		"01ARZ3NDEKTSV4RRFFQ69G5FA":   false,
+		"01ARZ3NDEKTSV4RRFFQ69G5FAVX": false,
+		"01ARZ3NDEKTSV4RRFFQ69G5FA.":  false,
+		"01ARZ3NDEKTSV4RRFFQ69G5FAI":  false,
+	}
+	for modelID, want := range tests {
+		if got := wellFormedModelID(modelID); got != want {
+			t.Errorf("wellFormedModelID(%q) = %v, want %v", modelID, got, want)
+		}
 	}
 }
 

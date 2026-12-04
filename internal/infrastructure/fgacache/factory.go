@@ -37,6 +37,10 @@ func New(cfg config.CacheConfig, nc *natsgo.Conn, logger *slog.Logger) *Cache {
 	if reason != "" {
 		logger.Warn("FGA cache turned off by an invalid setting", "reason", reason)
 	}
+	if cfg.Backend != config.CacheBackendNone && !wellFormedModelID(cfg.AuthModelID) {
+		logger.Warn("FGA cache entries unused: OPENFGA_AUTH_MODEL_ID is not a well-formed model ID; invalidation markers are still written",
+			"model_id_set", cfg.AuthModelID != "")
+	}
 
 	switch cfg.Backend {
 	case config.CacheBackendNATSKV:

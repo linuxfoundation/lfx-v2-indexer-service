@@ -430,7 +430,9 @@ func TestSeedKeysMatchTheCacheKeyGolden(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "fgacache", "testdata", "cache_key_golden.json"))
 	require.NoError(t, err)
 	var golden struct {
-		Cases []struct {
+		ModelID string `json:"model_id"`
+		Cases   []struct {
+			ModelID  string `json:"model_id"`
 			Object   string `json:"object"`
 			Relation string `json:"relation"`
 			User     string `json:"user"`
@@ -441,7 +443,7 @@ func TestSeedKeysMatchTheCacheKeyGolden(t *testing.T) {
 	require.NotEmpty(t, golden.Cases)
 
 	for _, c := range golden.Cases {
-		if !strings.HasPrefix(c.User, userPrefix) {
+		if !strings.HasPrefix(c.User, userPrefix) || c.ModelID != "" {
 			continue
 		}
 		m := new(mockFGAClient)
@@ -453,6 +455,6 @@ func TestSeedKeysMatchTheCacheKeyGolden(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Len(t, result.seedKeys, 1)
-		assert.Equal(t, c.Want, fgacache.CacheKey(result.seedKeys[0]), c.Object)
+		assert.Equal(t, c.Want, fgacache.CacheKey(golden.ModelID, result.seedKeys[0]), c.Object)
 	}
 }

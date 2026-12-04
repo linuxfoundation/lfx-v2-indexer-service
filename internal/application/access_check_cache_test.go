@@ -22,6 +22,9 @@ import (
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/fgacache"
 )
 
+// testModelID is a well-formed authorization model ID.
+const testModelID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
 const (
 	freshKey   = "fixture_resource:obj1#viewer@user:fixture-a"
 	missKey    = "fixture_resource:obj2#viewer@user:fixture-b"
@@ -35,7 +38,7 @@ func putCached(t *testing.T, kv jetstream.KeyValue, relationKey string, allowed 
 	if allowed {
 		value = "true"
 	}
-	_, err := kv.Put(context.Background(), fgacache.CacheKey(relationKey), []byte(value))
+	_, err := kv.Put(context.Background(), fgacache.CacheKey(testModelID, relationKey), []byte(value))
 	require.NoError(t, err)
 }
 

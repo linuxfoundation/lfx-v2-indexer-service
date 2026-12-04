@@ -421,7 +421,8 @@ openfga:
   # deployment.labels has openfga-store
   storeId: ""
   # authModelId pins writes and checks to one authorization model; empty uses
-  # the store's latest model; ignored while deployment.labels has openfga-store
+  # the store's latest model, and the FGA cache then reads and writes no
+  # entries; ignored while deployment.labels has openfga-store
   authModelId: ""
   # lockBucket is the NATS KV bucket of per-object write leases, which keep
   # operations on one OpenFGA object from interleaving across replicas

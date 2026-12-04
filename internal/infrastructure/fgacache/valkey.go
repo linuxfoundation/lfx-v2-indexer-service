@@ -38,6 +38,9 @@ import (
 type valkeyStore struct {
 	option valkey.ClientOption
 	ttl    time.Duration
+	// modelID scopes every entry key. Without a well-formed one no entry is
+	// read or written.
+	modelID string
 
 	mu     sync.RWMutex
 	client valkey.Client
@@ -70,7 +73,7 @@ func newValkeyStore(cfg config.CacheConfig) *valkeyStore {
 	if cfg.ValkeyTLS {
 		option.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	return &valkeyStore{option: option, ttl: cfg.TTL}
+	return &valkeyStore{option: option, ttl: cfg.TTL, modelID: cfg.AuthModelID}
 }
 
 func (s *valkeyStore) connect(ctx context.Context) error {
@@ -210,7 +213,7 @@ func runMarker(ctx context.Context, client valkey.Client, script *valkey.Lua) (c
 
 func (s *valkeyStore) Get(ctx context.Context, relationKeys []string, m contracts.InvalidationMarker) (map[string]bool, error) {
 	found := make(map[string]bool, len(relationKeys))
-	if len(relationKeys) == 0 {
+	if len(relationKeys) == 0 || !wellFormedModelID(s.modelID) {
 		return found, nil
 	}
 	client, err := s.connected(ctx)
@@ -219,7 +222,7 @@ func (s *valkeyStore) Get(ctx context.Context, relationKeys []string, m contract
 	}
 	cacheKeys := make([]string, len(relationKeys))
 	for i, relationKey := range relationKeys {
-		cacheKeys[i] = CacheKey(relationKey)
+		cacheKeys[i] = CacheKey(s.modelID, relationKey)
 	}
 	values, err := client.Do(ctx, client.B().Mget().Key(cacheKeys...).Build()).AsStrSlice()
 	if err != nil {
@@ -265,7 +268,7 @@ end
 return 1`)
 
 func (s *valkeyStore) Set(ctx context.Context, results map[string]bool, m contracts.InvalidationMarker) error {
-	if len(results) == 0 {
+	if len(results) == 0 || !wellFormedModelID(s.modelID) {
 		return nil
 	}
 	client, err := s.connected(ctx)
@@ -277,7 +280,7 @@ func (s *valkeyStore) Set(ctx context.Context, results map[string]bool, m contra
 	keys = append(keys, InvalidationKey)
 	args = append(args, m.Generation(), strconv.FormatInt(m.Counter(), 10))
 	for relationKey, allowed := range results {
-		keys = append(keys, CacheKey(relationKey))
+		keys = append(keys, CacheKey(s.modelID, relationKey))
 		args = append(args, storedValue(m, allowed))
 	}
 	args = append(args, strconv.FormatInt(s.ttl.Milliseconds(), 10))
