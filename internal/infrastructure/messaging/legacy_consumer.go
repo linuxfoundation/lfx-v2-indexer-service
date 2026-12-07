@@ -90,6 +90,10 @@ type legacyAccessConsumer struct {
 	stopOnce   sync.Once
 	generation atomic.Uint64
 	deleted    atomic.Uint64
+	// currentClosed is current.Closed(), taken before current can stop.
+	// nats.go returns an already-closed channel once the subscription is
+	// unsubscribed, which happens while the last callback may still run.
+	currentClosed <-chan struct{}
 }
 
 func startLegacyAccessConsumer(
@@ -129,7 +133,11 @@ func (c *legacyAccessConsumer) startCurrent() error {
 			c.handleConsumeError(consumeErr, generation)
 		}),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	c.currentClosed = c.current.Closed()
+	return nil
 }
 
 func (c *legacyAccessConsumer) deliver(msg jetstream.Msg) {
@@ -191,7 +199,7 @@ func (c *legacyAccessConsumer) run() {
 // succeeds or the consumer is stopped. It reports whether to keep running.
 func (c *legacyAccessConsumer) recoverCurrent() bool {
 	select {
-	case <-c.current.Closed():
+	case <-c.currentClosed:
 	case <-c.stop:
 		c.stopCurrent()
 		return false
@@ -229,7 +237,7 @@ func (c *legacyAccessConsumer) stopCurrent() {
 		return
 	}
 	c.current.Stop()
-	<-c.current.Closed()
+	<-c.currentClosed
 }
 
 // shutdown stops fetching, lets the in-flight delivery finish for up to

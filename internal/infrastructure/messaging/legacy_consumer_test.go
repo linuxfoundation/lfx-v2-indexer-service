@@ -318,3 +318,69 @@ func TestConsumeLegacyAccessFailsWithoutTheStream(t *testing.T) {
 	err = repo.ConsumeLegacyAccess(context.Background(), newSettlingProcessor().process)
 	require.ErrorContains(t, err, "create or update consumer fga-sync-access-mutation-consumer on stream fga-sync-events")
 }
+
+// unsubscribedConsumeContext behaves like nats.go v1.53.1: Closed fires when
+// the last callback returns, but once Stop has unsubscribed, a new Closed
+// call returns an already-closed channel.
+type unsubscribedConsumeContext struct {
+	stopped       chan struct{}
+	callbackDone  chan struct{}
+	stopOnce      sync.Once
+	alreadyClosed chan struct{}
+	closeOnce     sync.Once
+}
+
+func newUnsubscribedConsumeContext() *unsubscribedConsumeContext {
+	return &unsubscribedConsumeContext{
+		stopped: make(chan struct{}), callbackDone: make(chan struct{}), alreadyClosed: make(chan struct{}),
+	}
+}
+
+func (c *unsubscribedConsumeContext) Stop()  { c.stopOnce.Do(func() { close(c.stopped) }) }
+func (c *unsubscribedConsumeContext) Drain() { c.Stop() }
+func (c *unsubscribedConsumeContext) Closed() <-chan struct{} {
+	select {
+	case <-c.stopped:
+		c.closeOnce.Do(func() { close(c.alreadyClosed) })
+		return c.alreadyClosed
+	default:
+		return c.callbackDone
+	}
+}
+
+// requireBlockedUntilCallbackDone runs wait and checks it returns only after
+// the running callback finished.
+func requireBlockedUntilCallbackDone(t *testing.T, cc *unsubscribedConsumeContext, wait func()) {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		wait()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		t.Fatal("returned while the callback was still running")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(cc.callbackDone)
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not return after the callback finished")
+	}
+}
+
+func TestDrainWaitsForAJetStreamCallbackStillRunningAfterStop(t *testing.T) {
+	repo := newLegacyRepository(t, startCoreNATS(t), 5*time.Second)
+	cc := newUnsubscribedConsumeContext()
+	repo.consumeContexts = append(repo.consumeContexts, cc)
+
+	requireBlockedUntilCallbackDone(t, cc, func() { require.NoError(t, repo.DrainWithTimeout()) })
+}
+
+func TestLegacyConsumerStopWaitsForTheRunningDelivery(t *testing.T) {
+	cc := newUnsubscribedConsumeContext()
+	c := &legacyAccessConsumer{current: cc, currentClosed: cc.Closed()}
+
+	requireBlockedUntilCallbackDone(t, cc, c.stopCurrent)
+}

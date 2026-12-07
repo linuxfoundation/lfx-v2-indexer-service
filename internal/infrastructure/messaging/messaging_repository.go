@@ -635,22 +635,27 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	// consumer is waited on first: its in-flight delivery gets
 	// legacyAccessShutdownGrace before it is canceled and left for
 	// redelivery, and it must settle while the connection is open.
+	// Each Closed channel is taken before Stop: once the subscription is
+	// unsubscribed, nats.go returns an already-closed channel even while
+	// the last callback is still running.
 	r.signalLegacyAccessStop(legacyConsumer, legacyAdvisorySub)
-	for _, cc := range consumeContexts {
+	closed := make([]<-chan struct{}, len(consumeContexts))
+	for i, cc := range consumeContexts {
+		closed[i] = cc.Closed()
 		cc.Stop()
 	}
 	if legacyConsumer != nil {
 		legacyConsumer.awaitStop(deadline)
 	}
 
-	for _, cc := range consumeContexts {
+	for _, consumerClosed := range closed {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			r.logger.Warn("Drain budget exhausted before all JetStream consumers stopped")
 			break
 		}
 		select {
-		case <-cc.Closed():
+		case <-consumerClosed:
 		case <-time.After(remaining):
 			r.logger.Warn("Timed out waiting for JetStream consumer to close",
 				"remaining", remaining)
