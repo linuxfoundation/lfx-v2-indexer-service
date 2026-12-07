@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -383,4 +384,55 @@ func TestLegacyConsumerStopWaitsForTheRunningDelivery(t *testing.T) {
 	c := &legacyAccessConsumer{current: cc, currentClosed: cc.Closed()}
 
 	requireBlockedUntilCallbackDone(t, cc, c.stopCurrent)
+}
+
+// A consumer deleted while the connection is down never reports
+// ErrConsumerDeleted; after the reconnect every pull gets no responders.
+func TestLegacyConsumerRecreatesAConsumerDeletedWhileDisconnected(t *testing.T) {
+	previous := legacyAccessRecoveryInterval
+	legacyAccessRecoveryInterval = 100 * time.Millisecond
+	t.Cleanup(func() { legacyAccessRecoveryInterval = previous })
+	opts := &server.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoLog: true, NoSigs: true}
+	s, err := server.NewServer(opts)
+	require.NoError(t, err)
+	go s.Start()
+	require.True(t, s.ReadyForConnections(10*time.Second))
+	nc, err := nats.Connect(s.ClientURL(), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	require.NoError(t, err)
+	_, err = js.CreateStream(context.Background(), jetstream.StreamConfig{
+		Name: constants.LegacyAccessStream, Subjects: []string{constants.LegacyUpdateAccessSubject},
+	})
+	require.NoError(t, err)
+	p := newSettlingProcessor()
+	startLegacy(t, js, p)
+	publish(t, js, "ack")
+	p.wait(t)
+
+	// Restart the server on the same port and store, and delete the
+	// consumer before the client reconnects.
+	opts.Port = s.Addr().(*net.TCPAddr).Port
+	s.Shutdown()
+	s.WaitForShutdown()
+	restarted, err := server.NewServer(opts)
+	require.NoError(t, err)
+	go restarted.Start()
+	require.True(t, restarted.ReadyForConnections(10*time.Second))
+	t.Cleanup(restarted.Shutdown)
+	admin, err := nats.Connect(restarted.ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	adminJS, err := jetstream.New(admin)
+	require.NoError(t, err)
+	require.NoError(t, adminJS.DeleteConsumer(context.Background(), constants.LegacyAccessStream, constants.LegacyAccessConsumer))
+	require.False(t, nc.IsConnected(), "the consumer must be deleted while the client is disconnected")
+
+	require.Eventually(t, func() bool {
+		_, err := adminJS.Consumer(context.Background(), constants.LegacyAccessStream, constants.LegacyAccessConsumer)
+		return err == nil
+	}, 15*time.Second, 50*time.Millisecond, "the consumer deleted while disconnected was not recreated")
+	publish(t, adminJS, "ack")
+	p.wait(t)
 }

@@ -155,12 +155,15 @@ func (c *legacyAccessConsumer) deliver(msg jetstream.Msg) {
 	c.process(ctx, newLegacyDelivery(msg))
 }
 
-// handleConsumeError recreates the consumer only when it was deleted. Other
-// errors, such as missed heartbeats, are recovered by nats.go itself.
+// handleConsumeError recreates the consumer when it was deleted. A deletion
+// while the connection was down never reports ErrConsumerDeleted: after the
+// reconnect every pull fails with ErrNoResponders, which nats.go's ordered
+// consumer also treats as a reason to recreate. Other errors, such as missed
+// heartbeats, are recovered by nats.go itself.
 func (c *legacyAccessConsumer) handleConsumeError(err error, generation uint64) {
 	c.logger.Error("legacy access mutation consumer error", "error", err.Error(),
 		"stream", constants.LegacyAccessStream, "consumer", constants.LegacyAccessConsumer)
-	if !errors.Is(err, jetstream.ErrConsumerDeleted) {
+	if !errors.Is(err, jetstream.ErrConsumerDeleted) && !errors.Is(err, nats.ErrNoResponders) {
 		return
 	}
 	for deleted := c.deleted.Load(); deleted < generation; deleted = c.deleted.Load() {
@@ -194,10 +197,13 @@ func (c *legacyAccessConsumer) run() {
 	}
 }
 
-// recoverCurrent waits for the deleted consume context to close, then
-// recreates the consumer every legacyAccessRecoveryInterval until it
-// succeeds or the consumer is stopped. It reports whether to keep running.
+// recoverCurrent stops the current consume context and waits for it to
+// close, then recreates the consumer every legacyAccessRecoveryInterval until
+// it succeeds or the consumer is stopped. It reports whether to keep running.
 func (c *legacyAccessConsumer) recoverCurrent() bool {
+	// nats.go stops the context itself on ErrConsumerDeleted, but keeps
+	// pulling after ErrNoResponders. Stop is a no-op when already stopped.
+	c.current.Stop()
 	select {
 	case <-c.currentClosed:
 	case <-c.stop:
