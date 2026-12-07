@@ -513,6 +513,11 @@ func (c *Container) initializeLegacyAccessMutation() error {
 	if c.fgaWriter == nil {
 		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the FGA writer: set OPENFGA_API_URL and connect to NATS")
 	}
+	// A setting the OpenFGA SDK refuses leaves a non-nil writer that fails
+	// every Apply, so each message would exhaust its deliveries unapplied.
+	if _, err := c.fgaWriter.Checker(); err != nil {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the FGA writer: %w", err)
+	}
 	// Without a store ID every write fails until the background lookup finds
 	// the store; without a model ID writes can use another model than
 	// fga-sync's. lfx-v2-fga-sync refuses to start without either.

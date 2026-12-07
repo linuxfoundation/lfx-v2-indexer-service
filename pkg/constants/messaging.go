@@ -49,7 +49,7 @@ const (
 
 // Legacy access-mutation stream, created and consumed today by
 // lfx-v2-fga-sync. The indexer attaches to the same durable consumer, so every
-// name must equal fga-sync's (pkg/constants/nats.go:33-36 there); a different
+// name must equal fga-sync's (its pkg/constants/nats.go); a different
 // consumer name would deliver each message to both services.
 const (
 	// LegacyAccessStream is fga-sync's FgaSyncStreamName.
@@ -71,9 +71,9 @@ const (
 	// LegacyAccessAdvisoryQueue is fga-sync's FgaSyncQueue, so one replica of
 	// either service handles each advisory.
 	LegacyAccessAdvisoryQueue = AccessCheckQueue
-	// SharedFGACacheBucket is fga-sync's KVBucketNameSyncCache
-	// (pkg/constants/nats.go:10 there). A tuple write must invalidate this
-	// bucket, because fga-sync answers access checks from it.
+	// SharedFGACacheBucket is fga-sync's KVBucketNameSyncCache. A tuple write
+	// must invalidate this bucket, because fga-sync answers access checks from
+	// it.
 	SharedFGACacheBucket = "fga-sync-cache"
 )
 

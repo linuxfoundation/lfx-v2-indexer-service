@@ -398,9 +398,11 @@ type MockMessagingRepository struct {
 	JetStreamFilters  map[string][]string
 
 	// Legacy access stream state. LegacyAccessError is returned by
-	// ConsumeLegacyAccess and SubscribeLegacyAccessAdvisory; LegacyAccessMessages
-	// backs LegacyAccessMessage by stream sequence.
+	// ConsumeLegacyAccess and LegacyAdvisoryError by
+	// SubscribeLegacyAccessAdvisory; LegacyAccessMessages backs
+	// LegacyAccessMessage by stream sequence.
 	LegacyAccessError     error
+	LegacyAdvisoryError   error
 	LegacyAccessProcessor contracts.LegacyAccessProcessor
 	LegacyAccessAdvisory  func(context.Context, []byte)
 	LegacyAccessMessages  map[uint64][]byte
@@ -646,13 +648,13 @@ func (m *MockMessagingRepository) ConsumeLegacyAccess(_ context.Context, process
 	return nil
 }
 
-// SubscribeLegacyAccessAdvisory records handle. Set LegacyAccessError to
+// SubscribeLegacyAccessAdvisory records handle. Set LegacyAdvisoryError to
 // simulate a startup failure.
 func (m *MockMessagingRepository) SubscribeLegacyAccessAdvisory(_ context.Context, handle func(context.Context, []byte)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.LegacyAccessError != nil {
-		return m.LegacyAccessError
+	if m.LegacyAdvisoryError != nil {
+		return m.LegacyAdvisoryError
 	}
 	m.LegacyAccessAdvisory = handle
 	return nil

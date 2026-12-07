@@ -108,7 +108,9 @@ func (h *LegacyAccessHandler) handle(ctx context.Context, subject string, data [
 	}
 	out := h.fga.apply(ctx, op.ObjectType, data)
 	if out.writeErr != nil {
-		if errors.As(out.writeErr, new(*contracts.FGARejectedError)) {
+		// An earlier batch may have landed before the rejection; terminating
+		// then would leave fga-sync answering from stale cache entries.
+		if out.invalidateErr == nil && errors.As(out.writeErr, new(*contracts.FGARejectedError)) {
 			return legacyAccessRejected, out.writeErr
 		}
 		return legacyAccessTransient, out.writeErr

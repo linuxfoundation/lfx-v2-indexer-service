@@ -635,8 +635,12 @@ Producers do not change.
   above. A body whose `operation` differs from its subject is terminated.
 - A message is acknowledged once its tuples are written and the cache is
   invalidated, terminated when it is rejected, and left for redelivery on any
-  transient error, including a failed invalidation. It is never Nak'ed. One
-  attempt is limited to 90s, including the wait for a busy object lease.
+  transient error, including a failed invalidation. A rejection that comes
+  after part of the write landed, and whose invalidation failed, is also left
+  for redelivery rather than terminated. It is never Nak'ed. One
+  attempt is limited to 90s, including the wait for a busy object lease. The
+  cache invalidation after a write has its own 5s limit, so it still runs when
+  the write used the whole 90s.
 - The indexer refuses to start with the flag on unless `OPENFGA_API_URL`,
   `OPENFGA_STORE_ID` and `OPENFGA_AUTH_MODEL_ID` are set, the lock bucket
   exists with a TTL of at least 60s, and the cache is `CACHE_BACKEND=natskv`

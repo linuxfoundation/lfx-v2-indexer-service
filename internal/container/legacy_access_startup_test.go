@@ -50,8 +50,10 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 		lockTTL     time.Duration // 0: no lock bucket
 		noStoreID   bool
 		noModelID   bool
-		noSharedKV  bool // skip creating the fga-sync-cache bucket
+		noSharedKV  bool   // skip creating the fga-sync-cache bucket
+		modelID     string // overrides testModelID
 		consumeErr  bool
+		advisoryErr bool
 		wantError   string
 		// wantSetupError is the SetupNATSSubscriptions error.
 		wantSetupError string
@@ -61,6 +63,8 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires the FGA writer"},
 		{name: "on without OPENFGA_STORE_ID", enabled: true, noStoreID: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
 			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires OPENFGA_STORE_ID"},
+		{name: "on with a model ID the SDK refuses", enabled: true, modelID: "not-a-ulid", backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
+			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires the FGA writer: fga writer is not configured"},
 		{name: "on without OPENFGA_AUTH_MODEL_ID", enabled: true, noModelID: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
 			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires OPENFGA_AUTH_MODEL_ID"},
 		{name: "on without the fga-sync-cache bucket", enabled: true, noSharedKV: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
@@ -75,7 +79,9 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 			wantError: "twice the lease hold"},
 		{name: "on", enabled: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute},
 		{name: "on with the consumer failing to start", enabled: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
-			consumeErr: true, wantSetupError: "failed to start max-delivery advisory subscription"},
+			consumeErr: true, wantSetupError: "failed to start legacy access mutation consumer"},
+		{name: "on with the advisory subscription failing to start", enabled: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
+			advisoryErr: true, wantSetupError: "failed to start max-delivery advisory subscription"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,7 +91,11 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 					t.Setenv("OPENFGA_STORE_ID", "fixture-store")
 				}
 				if !tt.noModelID {
-					t.Setenv("OPENFGA_AUTH_MODEL_ID", testModelID)
+					modelID := testModelID
+					if tt.modelID != "" {
+						modelID = tt.modelID
+					}
+					t.Setenv("OPENFGA_AUTH_MODEL_ID", modelID)
 				}
 			}
 			t.Setenv("OPENFGA_LOCK_BUCKET", lockBucket)
@@ -112,6 +122,9 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 			messaging := mocks.NewMockMessagingRepository()
 			if tt.consumeErr {
 				messaging.LegacyAccessError = errors.New("nats: stream not found")
+			}
+			if tt.advisoryErr {
+				messaging.LegacyAdvisoryError = errors.New("nats: connection closed")
 			}
 			c := &Container{
 				Logger: logger,

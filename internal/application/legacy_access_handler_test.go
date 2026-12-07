@@ -168,6 +168,15 @@ func TestLegacyAccessHandler_Outcomes(t *testing.T) {
 		{name: "invalidation failed", subject: constants.LegacyUpdateAccessSubject,
 			body:   func(t *testing.T) []byte { return legacyMessage(t, "update_access", map[string]string{"uid": "c1"}) },
 			writer: &fakeFGAWriter{}, cache: invalidateFails{}, want: "none", wantErr: "cache invalidation failed"},
+		// An earlier batch landed before the rejection; terminating would
+		// leave the cache stale, so the message is redelivered instead.
+		{name: "rejected after a batch landed, invalidation failed", subject: constants.LegacyUpdateAccessSubject,
+			body: func(t *testing.T) []byte { return legacyMessage(t, "update_access", map[string]string{"uid": "c1"}) },
+			writer: &fakeFGAWriter{
+				result: contracts.FGAWriteResult{Changed: true},
+				err:    &contracts.FGARejectedError{Cause: errors.New("relation is not allowed")},
+			},
+			cache: invalidateFails{}, want: "none", wantErr: "relation is not allowed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

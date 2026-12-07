@@ -389,7 +389,7 @@ LOG_FORMAT=text                              # Log format (text,json)
 JANITOR_ENABLED=true                         # Enable cleanup service (default: true)
 
 # OpenFGA writes for the fga half of lfx.indexer.index.* (off when the URL is unset)
-OPENFGA_API_URL=                             # e.g. http://localhost:8080; unset makes FGA requests reply transient
+OPENFGA_API_URL=                             # e.g. http://localhost:8080; unset, or CACHE_BACKEND=none, makes FGA requests reply transient
 OPENFGA_STORE_NAME=lfx-core                  # Store looked up by name when OPENFGA_STORE_ID is unset
 OPENFGA_STORE_ID=                            # Optional; skips the lookup
 OPENFGA_AUTH_MODEL_ID=                       # Optional; pins writes to this model (default: the store's latest); the FGA cache reads and writes entries only when set to a well-formed model ID
@@ -413,8 +413,15 @@ VALKEY_USERNAME_FILE=                        # Optional file holding the ACL use
 VALKEY_PASSWORD_FILE=                        # Optional file holding the password; no AUTH when unset
 ```
 
-The cache is never required. If the store is missing or unreachable, or a cache
-setting is invalid, the indexer logs a warning (at most one per retry interval),
+The cache is not required to start, except with
+`LEGACY_ACCESS_MUTATION_ENABLED=true`. Access checks and index-only requests
+work without it. With `CACHE_BACKEND=none`, or a cache turned off by an
+invalid setting, an FGA write on `lfx.indexer.index.*` replies transient and
+writes nothing, because it could not invalidate lfx-v2-fga-sync's cached
+answers. With a cache that is set up but unreachable, the tuples are written
+and the reply stays transient until an invalidation succeeds
+([contract](docs/indexer-contract.md#cache-invalidation)). If the store is
+missing or unreachable, or a cache setting is invalid, the indexer logs a warning (at most one per retry interval),
 answers without the cache, and keeps running. Invalid settings include an
 unknown `CACHE_BACKEND`, `valkey` without `VALKEY_ADDR`, a duration or boolean
 that does not parse, a non-positive duration, and a credential file that cannot
