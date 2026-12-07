@@ -128,8 +128,8 @@ inside the audit block.
 | `content` | Approved before/after snapshots for mutations and historical imports; absent for projection-only origins |
 
 For mutation origins, the publisher assigns event identity, occurrence time,
-revision, and payload once in the same PostgreSQL transaction as the committed
-mutation. Transport
+revision, and payload once, at a durable freeze point defined by its
+[publisher source class](#publisher-source-classes). Transport
 retries, replay, and indexer partial-write recovery preserve them. A request ID,
 indexer attempt ID, ingestion timestamp, or JetStream sequence is not a substitute
 for publisher-wide event identity. A JetStream sequence cannot deduplicate two
@@ -157,6 +157,133 @@ decoding. Structural scanning tracks only bounded metadata paths; opaque
 resource/snapshot/contact-profile keys are never copied into descendant paths.
 Duplicate-key and depth checks still apply inside those opaque objects.
 
+### Publisher source classes
+
+Every audited publisher has a durable PostgreSQL outbox holding the immutable
+event, which is the repair source for reconciliation. The event carries no
+transport or dispatch credentials; it may carry frozen actor JWT evidence as
+described under [attribution](#attribution-and-authentication). Where the
+event is frozen depends on where the resource's authoritative data lives. The
+publisher policy review must record each publisher's class; the indexer applies
+the same admission and persistence rules to both.
+
+```mermaid
+flowchart LR
+    subgraph platform["Platform-owned publisher"]
+        req["User/API request"] --> svc["Resource service"]
+        subgraph tx["One PostgreSQL transaction"]
+            mut["Resource mutation"]
+            pobox["Insert outbox event"]
+        end
+        svc --> tx
+    end
+
+    subgraph external["External system-of-record publisher"]
+        sor["Third-party system of record<br/>(no platform transaction)"] -- "change feed" --> cdc["CDC ingester"]
+        cdc -- "insert, in source order" --> eobox["Insert outbox event"]
+        cdc -. "insert failed / held behind gap" .-> err["Structured error log<br/>+ alert/monitor"]
+        err -. "repair: replay change feed,<br/>same event_id" .-> sor
+    end
+
+    pobox --> outbox[("PostgreSQL outbox<br/>immutable events, no dispatch credentials")]
+    eobox --> outbox
+    outbox --> relay["Relay<br/>fresh service authentication"]
+    relay -- "request: lfx.indexer.index.#lt;object_type#gt;<br/>schema_version: 2" --> indexer["lfx-v2-indexer-service<br/>admission → delivery receipt →<br/>history append → current projection"]
+    indexer -- "reply OK: mark outbox row delivered<br/>ERROR transient: retry same event" --> relay
+    relay -. "transitional: lfx.index.#lt;object_type#gt;<br/>via JetStream index-events" .-> indexer
+```
+
+Both paths reach the same outbox; only the freeze point differs. A platform-owned
+event commits atomically with its mutation. An external-source event is
+inserted by the CDC ingester or, on failure, logged with an alert for repair.
+From the outbox onward, delivery to the indexer is identical.
+
+The target transport is core-NATS request/reply on
+`lfx.indexer.index.<object_type>` (see the
+[request/reply contract](indexer-contract.md#requestreply-delivery-lfxindexerindexobject_type)).
+The relay marks an outbox row delivered only after the indexer replies `OK`,
+and keeps audited rows until the outbox retention limit, because reconciliation
+rebuilds missing history from the retained original event. The outbox, not a
+broker stream, is the durable record. Publishing to
+`lfx.index.<object_type>` through the `index-events` JetStream stream (dashed)
+remains supported during the transition while producers without an outbox
+still depend on it. That path returns no indexer `OK`: a `PubAck` confirms
+broker storage only and marks the row broker-delivered, not cleared. Retain the
+row for the agreed recovery window and reconcile it against indexer outcomes
+(exhausted deliveries, missing history) before pruning it.
+
+| | Platform-owned | External system of record |
+| --- | --- | --- |
+| Authoritative data | The publisher's own PostgreSQL database | A third-party system (for example, a CRM) that cannot join a platform transaction |
+| Freeze point | The resource mutation and outbox event commit in **one PostgreSQL transaction** | A change-data-capture (CDC) ingester reads the source change and inserts the outbox event |
+| Failure to freeze | The transaction rolls back; no mutation, no event | The ingester **either** inserts the outbox event **or** emits a structured error log that is backed by an alert/monitor; never neither |
+| Repair source | The outbox | The outbox, plus the source's change feed/replay for changes that never reached it |
+| Completeness claim | Every committed mutation | Only changes the CDC captured; monitored gaps are recorded, not presented as complete |
+
+After the freeze point both classes use the same relay, fresh dispatch
+authentication, `(publisher, event_id)` deduplication, and reply-gated outbox
+completion.
+
+An external system of record is not an exemption from these guarantees:
+
+- Derive `event_id` deterministically from the source's change identity (for
+  example, source record ID plus source commit/change identifier), so a CDC
+  re-read, restart, or replay of the same change yields the same ID. Never
+  generate a fresh random ID per ingestion.
+- Set `occurred_at` from the source commit time, not the ingestion time.
+- Freeze changes to each resource **in source order**. If a change's outbox
+  insert fails, take the error-log path and hold later changes for that resource
+  unfrozen (logged and retained for repair, never dropped). Hold them until the
+  missing change is repaired by replaying the source's change feed with the
+  same deterministic event ID. A later change must never be frozen past an
+  unrepaired gap.
+- Every distinct mutation needs a `resource_revision` that is **strictly
+  greater** than the resource's previous one and within the valid range. Use a
+  source-owned value when it guarantees that. Otherwise allocate revisions per
+  resource in source-change order, which the ordering rule above guarantees;
+  never in repair order. Revisions follow the same never-reset rule as
+  platform-owned revisions, so a repaired change cannot outrank a later one.
+  An equal revision with different content is a conflict, not an update.
+- Build each complete approved `before` snapshot from the **immediate
+  predecessor** state, not from a fresh source read and never from an older
+  frozen state. A CDC event that carries only changed fields is not by itself
+  a `before` snapshot. The publisher retains the latest frozen state per
+  resource, with its revision, in its own store, independently of outbox rows
+  pruned at retention.
+- Before auditing CDC changes for a resource that **already exists** when CDC
+  is activated, seed that retained state with a baseline taken at a **recorded
+  source revision or change-feed position**. Resume CDC for that resource
+  strictly after that position, so no change is both included in the baseline
+  and frozen again, and none is missed between them. Record coverage as
+  starting at the baseline; the baseline is not a history mutation. A resource
+  whose first change in the feed is its creation starts from absence: freeze
+  that create as an ordinary `created` mutation (no `before` needed) and do not
+  seed a baseline for it.
+- If a gap cannot be repaired before the source's replay window expires, record
+  it as a coverage gap. Re-seed the resource's baseline under the same boundary
+  rule. Held changes at or before the new baseline position are superseded by
+  it and recorded within the gap; they are not frozen against a predecessor
+  they did not follow. Then reconcile the current projection to the new
+  baseline with a separately identified, authorized `reindex` event at the
+  baseline revision, or a `deleted` tombstone if the resource no longer exists.
+  The baseline revision must be greater than any revision previously frozen
+  for the resource, so the projection guard accepts it. A tombstone uses the
+  last retained frozen scope as `scope.before`. If ownership may have changed
+  inside the gap, record in the gap that later ownership is unknown; do not
+  guess a newer scope.
+  That projection event does not create history; the lost business changes stay
+  an explicit gap rather than an invented record.
+- A real business change in the source is `origin: mutation`, even though a
+  system ingests it. Computed or shadowed refreshes remain `reindex` and copy
+  the publisher's retained current `resource_revision` without incrementing it.
+- Emit exactly one audited mutation per source business change. Projection-only
+  refreshes are not counted against this rule. If the publisher also publishes
+  directly after its own source write, that publish must not duplicate or race
+  the CDC-derived audited event.
+
+Attribution for external sources follows
+[external-source attribution](#external-system-of-record-attribution).
+
 ## Attribution and authentication
 
 `attribution.actor_ref` identifies the initiating actor;
@@ -177,6 +304,40 @@ username, service identity or authorization object. It is valid **only** for
 `historical_import`, in either actor role, and must not carry JWT evidence.
 No envelope fields or OpenSearch mapping fields are added. Older consumers and
 readers reject this new actor kind; deploy compatible readers before dispatch.
+
+### External system-of-record attribution
+
+These rules apply to `mutation` events from an
+[external system-of-record publisher](#publisher-source-classes). The
+`legacy:` actor kind remains limited to `historical_import`.
+
+- **Change made directly in the source system.** Use `user:<principal>` only
+  when the source actor maps confidently to an LFX principal. Otherwise use the
+  publisher's own `service:<client name>` actor. Email-only matching must not
+  bind a change to an LFX account.
+- **Change initiated by a platform service** (the service writes to the source
+  on a user's behalf, usually through a shared integration identity). The
+  service must capture the initiating principal, and optional actor JWT
+  evidence, at write time. It must then bind that principal to the resulting
+  source change through a deterministic correlation, for example a source-side
+  attribute written atomically with the change, or a recorded intent keyed by
+  source record and change. Choosing a mechanism is the publisher's decision.
+- **Correlation failure.** If the change cannot be matched to a captured
+  principal, attribute it to the publisher's `service:` actor as the agent of
+  change and emit the monitored error log. Do not guess a user.
+- **Fail toward recording.** An incomplete or service-level actor is always
+  preferable to a missing history record. Missing correlation, an absent or
+  expired actor JWT, or a failed identity mapping must never prevent the outbox
+  insert or cause the change to be dropped. A correlation failure still inserts
+  the outbox event (with the service actor) **and** emits its monitored log. Only
+  a failure to insert the outbox event, or a change held behind an unrepaired
+  gap, takes the error-log path *instead of* the outbox.
+
+Falling back to the publisher's service actor here is not "converting missing
+authentication into a system identity". That service committed or ingested the
+change and is the most specific agent the publisher can attest. Delayed CDC
+delivery usually exceeds actor-JWT lifetimes, so these actors are commonly
+stored unverified; that is expected and is not grounds for rejection.
 
 ### Publisher input and indexer-owned output
 

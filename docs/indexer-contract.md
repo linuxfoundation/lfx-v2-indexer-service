@@ -207,9 +207,12 @@ to determine whether indexing succeeded from the publish call. JetStream also
 overwrites the NATS `Reply` field with its internal ACK address (`$JS.ACK...`), so
 the original publisher reply inbox is not reachable from the consumer.
 Existing publishers may continue `conn.Publish()` (fire-and-forget). A reliable
-outbox relay should instead use the JetStream publishing API and wait for its
-`PubAck` before recording delivery; that acknowledgment confirms broker storage,
-not successful indexing. Do not use core request/reply as an application result.
+outbox relay on this path should instead use the JetStream publishing API and
+wait for its `PubAck`. That acknowledgment confirms broker storage, not
+successful indexing: mark the outbox row broker-delivered but retain it for
+reconciliation rather than clearing it. Do not use core request/reply on
+`lfx.index.*` as an application result; for one, use
+[`lfx.indexer.index.{object_type}`](#requestreply-delivery-lfxindexerindexobject_type).
 Consumer delivery guarantees are provided by the JetStream stream: messages that fail processing are NAKed with
 exponential backoff with `MaxDeliver: 5` (1 initial delivery + up to 4 redeliveries;
 four NAK intervals: ≤1s, ≤2s, ≤4s, ≤8s; total retry window ~15 s). After 5 delivery
@@ -635,7 +638,7 @@ outcome, err := types.SendIndexRequest(ctx, nc, "committee", types.IndexRequest{
 }, 60*time.Second)
 switch outcome {
 case types.Success:
-    // clear the outbox row
+    // mark the outbox row delivered; keep audited rows until outbox retention
 case types.Retry:
     // keep the row; retry with backoff
 case types.Drop:

@@ -162,12 +162,21 @@ even if a matching current account is discovered later.
 
 The committee PostgreSQL migration should commit the mutation and an immutable
 outbox event in one database transaction. A relay attaches fresh service
-authentication and waits for JetStream persistence acknowledgment. Optional actor
+authentication and sends the event as a `lfx.indexer.index.<object_type>`
+request, marking the row delivered only on an `OK` reply and keeping it until
+the outbox retention limit. During the transition it may
+instead publish to `lfx.index.<object_type>` and wait for JetStream persistence
+acknowledgment, which confirms broker storage only. Optional actor
 JWTs may remain in the protected frozen source payload until outbox retention
 prunes it, but never in history; raw dispatch headers are never frozen. Retrying an
 outbox row preserves its event ID and source revision. An outbox in PostgreSQL
-cannot make an authoritative state write still performed in NATS KV atomic;
-coverage starts only for mutation paths actually using the transactional handoff.
+cannot make an authoritative state write still performed in NATS KV atomic.
+Publishers whose authoritative data lives in an external system of record
+instead freeze events at a CDC outbox insert, or emit a monitored error log,
+as described in the contract's
+[publisher source classes](audit-v2-contract.md#publisher-source-classes).
+Coverage starts only for mutation paths actually using one of those approved
+freeze points.
 
 Multiple approved publishers may address a resource type, but every overlapping
 resource identity must share one authoritative revision sequence. Publisher

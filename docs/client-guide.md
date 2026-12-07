@@ -106,8 +106,12 @@ approved production snapshot schema or authorization policy.
 }
 ```
 
-- Commit immutable event data and the resource mutation in one PostgreSQL
-  transaction. Do not persist the example's `headers` in the outbox; attach fresh
+- Freeze the immutable event at your publisher class's freeze point. Platform-owned
+  data commits the event and the resource mutation in one PostgreSQL transaction.
+  An external system of record inserts it into the outbox from CDC, or emits a
+  monitored error log. See
+  [publisher source classes](audit-v2-contract.md#publisher-source-classes).
+  Do not persist the example's `headers` in the outbox; attach fresh
   service authentication when the relay dispatches it.
 - Preserve event identity, source occurrence time/revision, attribution, scope,
   and approved snapshots on every retry. A new processing attempt is not a new
@@ -438,9 +442,13 @@ reuse those payloads as approved version 2 snapshots.
 The deployed JetStream consumer does **not** return application `OK`/`ERROR`
 results to publishers. Core `conn.Request()` on a captured subject can receive
 a JetStream persistence acknowledgment, not a processing result. A durable
-outbox relay uses JetStream publish and waits for `PubAck` before recording
-delivery. Processing failures are NAKed/retried independently; monitor exhausted
-deliveries and reconcile from durable source events. Do not publish version 2
+outbox relay on this path uses JetStream publish and waits for `PubAck`, which
+confirms broker storage only: mark the row broker-delivered but do not clear it.
+Processing failures are NAKed/retried independently; monitor exhausted
+deliveries and reconcile from the retained outbox rows. For an application
+result, use request/reply on `lfx.indexer.index.<object_type>` (see
+[indexer-contract.md](indexer-contract.md#requestreply-delivery-lfxindexerindexobject_type)).
+Do not publish version 2
 yet: its admission rejection exhausts the existing bounded retry budget.
 
 Common errors:
@@ -522,12 +530,17 @@ outboxJSON, err := json.Marshal(event)
 if err != nil {
     return err
 }
-// Persist outboxJSON and objectType atomically with the resource mutation.
+// Persist outboxJSON and objectType once at your freeze point: atomically with
+// the mutation (platform-owned) or at the CDC outbox insert (external source).
 // Neither the options nor frozen event accepts transport authentication.
 ```
 
-The names above represent values captured by the source transaction, not relay
-lookups. Helpers never generate event IDs, revisions, timestamps, actors or user
+The names above represent values captured at the freeze point, not relay
+lookups. For a change a platform service initiates in an external system of
+record, capture the initiating principal and optional actor JWT at the source
+write instead, because the CDC event may not carry them (see
+[external system-of-record attribution](audit-v2-contract.md#external-system-of-record-attribution)).
+Helpers never generate event IDs, revisions, timestamps, actors or user
 attributes, and never fetch profiles or publish messages. They copy their inputs;
 later changes to caller data or returned dispatch envelopes cannot change the
 frozen event. Reconstruct retries with `RestoreMessageV2`, not a fresh source read.
