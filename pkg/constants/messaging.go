@@ -47,6 +47,36 @@ const (
 	AccessCheckConcurrency = 16
 )
 
+// Legacy access-mutation stream, created and consumed today by
+// lfx-v2-fga-sync. The indexer attaches to the same durable consumer, so every
+// name must equal fga-sync's (pkg/constants/nats.go:33-36 there); a different
+// consumer name would deliver each message to both services.
+const (
+	// LegacyAccessStream is fga-sync's FgaSyncStreamName.
+	LegacyAccessStream = "fga-sync-events"
+	// LegacyAccessConsumer is fga-sync's FgaSyncAccessMutationConsumerName.
+	LegacyAccessConsumer = "fga-sync-access-mutation-consumer"
+	// LegacyUpdateAccessSubject is fga-sync's GenericUpdateAccessSubject.
+	LegacyUpdateAccessSubject = "lfx.fga-sync.update_access"
+	// LegacyDeleteAccessSubject is fga-sync's GenericDeleteAccessSubject.
+	LegacyDeleteAccessSubject = "lfx.fga-sync.delete_access"
+	// LegacyMemberPutSubject is fga-sync's GenericMemberPutSubject.
+	LegacyMemberPutSubject = "lfx.fga-sync.member_put"
+	// LegacyMemberRemoveSubject is fga-sync's GenericMemberRemoveSubject.
+	LegacyMemberRemoveSubject = "lfx.fga-sync.member_remove"
+	// LegacyAccessMaxDeliveryAdvisorySubject is fga-sync's
+	// FgaSyncMaxDeliveryAdvisorySubject.
+	LegacyAccessMaxDeliveryAdvisorySubject = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES." +
+		LegacyAccessStream + "." + LegacyAccessConsumer
+	// LegacyAccessAdvisoryQueue is fga-sync's FgaSyncQueue, so one replica of
+	// either service handles each advisory.
+	LegacyAccessAdvisoryQueue = AccessCheckQueue
+	// SharedFGACacheBucket is fga-sync's KVBucketNameSyncCache
+	// (pkg/constants/nats.go:10 there). A tuple write must invalidate this
+	// bucket, because fga-sync answers access checks from it.
+	SharedFGACacheBucket = "fga-sync-cache"
+)
+
 // MessageAction represents the type of indexing operation to perform.
 type MessageAction string
 

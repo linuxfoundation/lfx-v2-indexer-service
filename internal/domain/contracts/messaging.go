@@ -85,6 +85,21 @@ type MessagingRepository interface {
 	// stopped automatically when DrainWithTimeout is called.
 	ConsumeWithJetStream(ctx context.Context, streamName string, filterSubjects []string, handler func(context.Context, []byte, string) error) error
 
+	// ConsumeLegacyAccess attaches to lfx-v2-fga-sync's durable consumer on
+	// the fga-sync-events stream with fga-sync's settings, recreating it if
+	// it is deleted. DrainWithTimeout stops it first and gives the in-flight
+	// delivery a grace period before canceling it.
+	ConsumeLegacyAccess(ctx context.Context, process LegacyAccessProcessor) error
+
+	// SubscribeLegacyAccessAdvisory queue-subscribes handle to the
+	// consumer's max-delivery advisories in fga-sync's queue group, so one
+	// replica of either service handles each advisory.
+	SubscribeLegacyAccessAdvisory(ctx context.Context, handle func(ctx context.Context, payload []byte)) error
+
+	// LegacyAccessMessage returns the body of the fga-sync-events message at
+	// sequence, while the stream still retains it.
+	LegacyAccessMessage(ctx context.Context, sequence uint64) ([]byte, error)
+
 	// Authentication operations (from AuthRepository)
 
 	// ParsePrincipals parses principals from HTTP headers with delegation support

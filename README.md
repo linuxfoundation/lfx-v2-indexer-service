@@ -398,6 +398,9 @@ OPENFGA_LOCK_BUCKET=indexer-fga-locks        # NATS KV bucket with a TTL of at l
 # Answer lfx.access_check.request and lfx.access_check.read_tuples (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, and CACHE_BACKEND natskv or none)
 ACCESS_CHECK_ENABLED=false
 
+# Consume lfx-v2-fga-sync's fga-sync-events stream through its durable consumer (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, OPENFGA_LOCK_BUCKET with a TTL of at least 60s, CACHE_BACKEND natskv and CACHE_BUCKET fga-sync-cache, and that KV bucket must exist)
+LEGACY_ACCESS_MUTATION_ENABLED=false
+
 # FGA check cache (off by default; run.sh sets natskv, so set it yourself with make run)
 CACHE_BACKEND=none                           # natskv, valkey or none
 CACHE_BUCKET=fga-sync-cache                  # NATS KV bucket, shared with lfx-v2-fga-sync (natskv)
@@ -442,6 +445,10 @@ The cache exports these OpenTelemetry counters:
 | `fga_cache.bypasses` | Calls that skipped the store because the cache was down or saturated |
 | `fga_cache.invalidations_overtaken` | Invalidations that could not show they were the only one since the write's marker read (another invalidation landed, or the conditional write failed); their seeds are skipped. Also counts `natskv` seeds skipped or removed because a scoped fga-sync marker for their keys moved, or `inv.model` names another model than the pinned one (or is missing after it did, until it names the pinned model again or the indexer restarts). Seeds skipped after a failed marker read are usually counted here too |
 
+The legacy stream consumer exports `indexer_legacy_access.acknowledged`,
+`indexer_legacy_access.transient`, `indexer_legacy_access.terminated` and
+`indexer_legacy_access.max_deliveries_exhausted`.
+
 In the Helm chart, set `cache.backend` (default `none`) and the other `cache.*`
 values. A local Helm install that should use the cache sets
 `cache.backend: natskv`. For Valkey AUTH, put the credentials in a secret and
@@ -478,8 +485,10 @@ for the formulas and first-type bootstrap sequence.
 | `lfx.indexer.index.>` | Combined index and FGA request/reply ([contract](docs/indexer-contract.md)) | `lfx.indexer.index.committee` | Queue group distribution |
 | `lfx.access_check.request` | Batch authorization check, when `ACCESS_CHECK_ENABLED=true` | `project:proj-123#viewer@user:alice` | `lfx.fga-sync.queue` |
 | `lfx.access_check.read_tuples` | Direct tuples for a user and object type, when `ACCESS_CHECK_ENABLED=true` | `{"user":"user:alice","object_type":"project"}` | `lfx.fga-sync.queue` |
+| `lfx.fga-sync.update_access`, `delete_access`, `member_put`, `member_remove` | Legacy FGA operations from the `fga-sync-events` stream, when `LEGACY_ACCESS_MUTATION_ENABLED=true` ([contract](docs/indexer-contract.md#consuming-the-legacy-stream)) | `{"object_type":"committee","operation":"delete_access","data":{"uid":"c1"}}` | fga-sync's durable consumer `fga-sync-access-mutation-consumer` |
 
 **Queue Group**: `lfx.indexer.queue`, except the two access-check subjects
+and the legacy FGA subjects
 
 The access-check subjects join lfx-v2-fga-sync's queue group, so while both
 services subscribe each request is answered by one replica of either. Requests

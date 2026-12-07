@@ -142,6 +142,18 @@ func (l *kvLease) checkTTL(ctx context.Context, kv jetstream.KeyValue) error {
 	return nil
 }
 
+// CheckLeaseBucket binds bucket and applies the TTL rule Acquire applies, so
+// a service that must write can refuse to start instead of failing every
+// write.
+func CheckLeaseBucket(ctx context.Context, js jetstream.JetStream, bucket string) error {
+	l := &kvLease{js: js, bucket: bucket, hold: leaseHold}
+	kv, err := l.bound(ctx)
+	if err != nil {
+		return err
+	}
+	return l.checkTTL(ctx, kv)
+}
+
 // leaseKey hashes object, because OpenFGA ids may hold characters NATS KV
 // keys do not allow.
 func leaseKey(object string) string {

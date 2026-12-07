@@ -318,3 +318,13 @@ func TestFullSyncsOfOneFGATargetAcrossReplicasAreSerialized(t *testing.T) {
 
 	assert.Contains(t, [][]string{{"user:user-0"}, {"user:user-1"}}, openFGA.writers())
 }
+
+func TestCheckLeaseBucket(t *testing.T) {
+	js := connectJetStream(t, startJetStream(t))
+	ctx := context.Background()
+
+	require.NoError(t, CheckLeaseBucket(ctx, js, createLeaseBucket(t, js, 2*leaseHold)))
+	require.ErrorContains(t, CheckLeaseBucket(ctx, js, createLeaseBucket(t, js, 2*leaseHold-time.Second)), "twice the lease hold")
+	require.ErrorContains(t, CheckLeaseBucket(ctx, js, createLeaseBucket(t, js, 0)), "twice the lease hold")
+	require.ErrorContains(t, CheckLeaseBucket(ctx, js, "missing-lock-bucket"), `bind KV bucket "missing-lock-bucket"`)
+}

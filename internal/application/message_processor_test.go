@@ -107,6 +107,22 @@ func (m *MockMessagingRepository) ConsumeWithJetStream(ctx context.Context, stre
 	return args.Error(0)
 }
 
+func (m *MockMessagingRepository) ConsumeLegacyAccess(ctx context.Context, process contracts.LegacyAccessProcessor) error {
+	args := m.Called(ctx, process)
+	return args.Error(0)
+}
+
+func (m *MockMessagingRepository) SubscribeLegacyAccessAdvisory(ctx context.Context, handle func(context.Context, []byte)) error {
+	args := m.Called(ctx, handle)
+	return args.Error(0)
+}
+
+func (m *MockMessagingRepository) LegacyAccessMessage(ctx context.Context, sequence uint64) ([]byte, error) {
+	args := m.Called(ctx, sequence)
+	data, _ := args.Get(0).([]byte)
+	return data, args.Error(1)
+}
+
 type MockStorageRepository struct {
 	mock.Mock
 }

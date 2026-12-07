@@ -397,6 +397,14 @@ type MockMessagingRepository struct {
 	JetStreamHandlers map[string]func(context.Context, []byte, string) error
 	JetStreamFilters  map[string][]string
 
+	// Legacy access stream state. LegacyAccessError is returned by
+	// ConsumeLegacyAccess and SubscribeLegacyAccessAdvisory; LegacyAccessMessages
+	// backs LegacyAccessMessage by stream sequence.
+	LegacyAccessError     error
+	LegacyAccessProcessor contracts.LegacyAccessProcessor
+	LegacyAccessAdvisory  func(context.Context, []byte)
+	LegacyAccessMessages  map[uint64][]byte
+
 	// Auth delegation (embedded AuthRepository)
 	AuthRepo *MockAuthRepository
 
@@ -624,6 +632,41 @@ func (m *MockMessagingRepository) ConsumeWithJetStream(_ context.Context, stream
 	}
 	m.JetStreamFilters[streamName] = append([]string(nil), filters...)
 	return nil
+}
+
+// ConsumeLegacyAccess records process. Set LegacyAccessError to simulate a
+// startup failure.
+func (m *MockMessagingRepository) ConsumeLegacyAccess(_ context.Context, process contracts.LegacyAccessProcessor) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.LegacyAccessError != nil {
+		return m.LegacyAccessError
+	}
+	m.LegacyAccessProcessor = process
+	return nil
+}
+
+// SubscribeLegacyAccessAdvisory records handle. Set LegacyAccessError to
+// simulate a startup failure.
+func (m *MockMessagingRepository) SubscribeLegacyAccessAdvisory(_ context.Context, handle func(context.Context, []byte)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.LegacyAccessError != nil {
+		return m.LegacyAccessError
+	}
+	m.LegacyAccessAdvisory = handle
+	return nil
+}
+
+// LegacyAccessMessage returns LegacyAccessMessages[sequence].
+func (m *MockMessagingRepository) LegacyAccessMessage(_ context.Context, sequence uint64) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	data, ok := m.LegacyAccessMessages[sequence]
+	if !ok {
+		return nil, fmt.Errorf("no message at sequence %d", sequence)
+	}
+	return data, nil
 }
 
 // SimulateJetStreamMessage delivers a message to the handler registered for streamName,

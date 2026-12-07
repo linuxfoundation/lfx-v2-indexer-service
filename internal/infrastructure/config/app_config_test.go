@@ -372,6 +372,25 @@ func TestLoadConfig_AccessCheckEnabled(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_LegacyAccessMutationEnabled(t *testing.T) {
+	// Anything but an explicit true must leave the consumer off, so a typo in
+	// the deployment values cannot start writing tuples.
+	tests := map[string]bool{
+		"":      false,
+		"false": false,
+		"yes!":  false,
+		"true":  true,
+	}
+	for value, want := range tests {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("LEGACY_ACCESS_MUTATION_ENABLED", value)
+			cfg, err := LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg.LegacyAccessMutation.Enabled)
+		})
+	}
+}
+
 func TestLoadConfig_NegativeRequestTimeoutIsRejected(t *testing.T) {
 	t.Setenv("INDEXER_REQUEST_TIMEOUT", "-1s")
 

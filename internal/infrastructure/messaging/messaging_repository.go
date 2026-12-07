@@ -54,6 +54,10 @@ type MessagingRepository struct {
 	// durable-consumer-wide (cluster-wide) limit shared across every pod
 	// running this deployment, unlike workerCount which is per-pod.
 	maxAckPending int
+	// legacyConsumer and legacyAdvisorySub are set by ConsumeLegacyAccess and
+	// SubscribeLegacyAccessAdvisory, and stopped first on drain.
+	legacyConsumer    *legacyAccessConsumer
+	legacyAdvisorySub *nats.Subscription
 }
 
 // NewMessagingRepository creates a new NATS messaging repository with auth delegation
@@ -600,6 +604,8 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	serveSubs := r.serveSubs
 	consumeContexts := r.consumeContexts
 	r.consumeContexts = nil
+	legacyConsumer, legacyAdvisorySub := r.legacyConsumer, r.legacyAdvisorySub
+	r.legacyConsumer, r.legacyAdvisorySub = nil, nil
 	r.mu.Unlock()
 
 	// Record the deadline before stopping consumers so the entire
@@ -624,13 +630,25 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	// The fix: after Stop(), wait for cc.Closed() which is closed only after
 	// the internal goroutine has fully exited and will never call our callback
 	// again. Only then is it safe to wait on jsWg.
+	// Signal every consumer before waiting on any, so a slow one cannot
+	// spend the shared deadline while the others keep fetching. The legacy
+	// consumer is waited on first: its in-flight delivery gets
+	// legacyAccessShutdownGrace before it is canceled and left for
+	// redelivery, and it must settle while the connection is open.
+	r.signalLegacyAccessStop(legacyConsumer, legacyAdvisorySub)
+	for _, cc := range consumeContexts {
+		cc.Stop()
+	}
+	if legacyConsumer != nil {
+		legacyConsumer.awaitStop(deadline)
+	}
+
 	for _, cc := range consumeContexts {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			r.logger.Warn("Drain budget exhausted before all JetStream consumers stopped")
 			break
 		}
-		cc.Stop()
 		select {
 		case <-cc.Closed():
 		case <-time.After(remaining):
