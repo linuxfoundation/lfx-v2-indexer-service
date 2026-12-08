@@ -51,6 +51,16 @@ type AppConfig struct {
 	Audit       AuditConfig       `json:"audit"`
 	Cache       CacheConfig       `json:"cache"`
 	AccessCheck AccessCheckConfig `json:"access_check"`
+	// LegacyAccessMutation is read from LEGACY_ACCESS_MUTATION_ENABLED.
+	LegacyAccessMutation LegacyAccessMutationConfig `json:"legacy_access_mutation"`
+}
+
+// LegacyAccessMutationConfig controls whether this replica consumes the
+// fga-sync-events stream through lfx-v2-fga-sync's durable consumer. It
+// defaults off: turning it on while fga-sync also consumes shares the
+// messages between the two, which is the handover step.
+type LegacyAccessMutationConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // AccessCheckConfig controls whether this replica answers the access-check
@@ -243,6 +253,9 @@ func LoadConfig() (*AppConfig, error) {
 		Cache: loadCacheConfig(),
 		AccessCheck: AccessCheckConfig{
 			Enabled: getEnvBoolWithLogging("ACCESS_CHECK_ENABLED", false, envVarsUsed, defaultsUsed, logger),
+		},
+		LegacyAccessMutation: LegacyAccessMutationConfig{
+			Enabled: getEnvBoolWithLogging("LEGACY_ACCESS_MUTATION_ENABLED", false, envVarsUsed, defaultsUsed, logger),
 		},
 	}
 

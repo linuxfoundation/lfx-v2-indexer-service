@@ -5,8 +5,10 @@ package container
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,4 +96,47 @@ func TestContainer_InitializeDelivery_FGAWriterFromEnv(t *testing.T) {
 	require.Error(t, err)
 	require.NotErrorIs(t, err, contracts.ErrFGANotConfigured)
 	c.fgaWriter.Close()
+}
+
+// countingFGAWriter records calls and reports a clean write.
+type countingFGAWriter struct{ calls atomic.Int32 }
+
+func (w *countingFGAWriter) Apply(context.Context, string, json.RawMessage) (contracts.FGAWriteResult, error) {
+	w.calls.Add(1)
+	return contracts.FGAWriteResult{}, nil
+}
+
+// Without the shared cache a write would leave fga-sync's cached answers
+// live, so the FGA half replies transient and the writer is never called.
+// c.FGAWriter is kept: access checks use the writer with no cache.
+func TestContainer_InitializeDelivery_NoCacheDoesNotWrite(t *testing.T) {
+	repository := mocks.NewMockMessagingRepository()
+	processor := application.NewMessageProcessor(nil, repository, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	writer := &countingFGAWriter{}
+	c := &Container{
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Config:              &config.AppConfig{NATS: config.NATSConfig{IndexerIndexSubject: constants.AllIndexerIndexSubjects, Queue: constants.DefaultQueue, WorkerCount: 1, RequestTimeout: time.Second}},
+		MessagingRepository: repository,
+		MessageProcessor:    processor,
+		FGAWriter:           writer,
+	}
+	c.initializeDelivery()
+	require.Same(t, writer, c.FGAWriter)
+
+	require.NoError(t, processor.StartDeliverySubscription(context.Background()))
+	replies := make(chan string, 1)
+	payload := []byte(`{"fga":{"object_type":"fixture_resource","operation":"delete_access","data":{"uid":"r1"}}}`)
+	require.NoError(t, repository.SimulateDispatch(context.Background(), constants.AllIndexerIndexSubjects, constants.DefaultQueue,
+		constants.IndexerIndexPrefix+"fixture_resource", payload, func(body []byte) error {
+			replies <- string(body)
+			return nil
+		}))
+	select {
+	case reply := <-replies:
+		require.Equal(t, "ERROR: transient: fga: "+contracts.ErrFGANotConfigured.Error(), reply)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no reply")
+	}
+	c.DeliveryDispatcher.Wait()
+	require.Zero(t, writer.calls.Load())
 }

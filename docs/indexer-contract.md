@@ -512,8 +512,9 @@ lfx-v2-fga-sync's:
   `ERROR: transient: fga: openfga request failed`; the detail is logged, not
   returned, because it can carry the store id, the API URL or usernames.
 
-Without `OPENFGA_API_URL`, or until the store is found, every request carrying
-`fga` replies `ERROR: transient: fga: ...`. Index-only requests are unaffected.
+Without `OPENFGA_API_URL`, without a usable cache backend, or until the store
+is found, every request carrying `fga` replies `ERROR: transient: fga: ...`.
+Index-only requests are unaffected.
 
 ### Ordering
 
@@ -568,10 +569,15 @@ cached before the change. A successful operation that changed nothing still
 invalidates: it may be the replay of a request whose invalidation failed. If
 the invalidation cannot be recorded the reply is
 `ERROR: transient: fga: cache invalidation failed`, and the replay records it.
-With `CACHE_BACKEND=none` there is no cache to invalidate, so lfx-v2-fga-sync's
-cache never learns of these writes. Before any producer sends `fga` on this
-subject, point the indexer at the same cache fga-sync uses: the same
-`CACHE_BACKEND`, and the same `CACHE_BUCKET` on the same NATS server for
+Without a usable cache backend (`CACHE_BACKEND=none`, or a cache turned off
+at startup for an invalid setting) there is no cache to invalidate, so a
+write would leave lfx-v2-fga-sync's cached answers live for up to their 3h
+lifetime. The
+indexer therefore writes no tuples without a cache: every request carrying
+`fga` replies `ERROR: transient: fga: fga writer is not configured`, and the
+producer retries once the cache is configured. Before any producer sends
+`fga` on this subject, point the indexer at the same cache fga-sync uses: the
+same `CACHE_BACKEND`, and the same `CACHE_BUCKET` on the same NATS server for
 `natskv`, or the same `VALKEY_ADDR` for `valkey`.
 
 The indexer records only the global `inv` marker, but it also writes the
@@ -596,8 +602,9 @@ logs a warning at startup, and still records invalidations.
 ### Moving from `lfx.fga-sync.*`
 
 lfx-v2-fga-sync keeps serving `lfx.fga-sync.update_access`, `delete_access`,
-`member_put` and `member_remove` until every producer has moved; this service
-does not subscribe to them. A producer moves an object type's FGA messages to
+`member_put` and `member_remove` until every producer has moved, unless this
+service consumes them instead (see [Consuming the legacy
+stream](#consuming-the-legacy-stream)). A producer moves an object type's FGA messages to
 the `fga` block in one release and stops publishing them to `lfx.fga-sync.*`
 in the same release, so only one service writes that type's tuples. The
 object types and their operations are listed in
@@ -612,6 +619,42 @@ replica may still publish that type to `lfx.fga-sync.*`, and fga-sync's
 consumer must have no message pending or awaiting acknowledgement. Until
 then the producer holds that type's changes and sends them through `fga`
 once both hold; it must not drop them.
+
+### Consuming the legacy stream
+
+With `LEGACY_ACCESS_MUTATION_ENABLED=true` (off by default), the indexer
+consumes the `fga-sync-events` stream through lfx-v2-fga-sync's own durable
+consumer, `fga-sync-access-mutation-consumer`, with fga-sync's settings: one
+message in flight, at most 7 deliveries, and redelivery after 2m, 2m, 5m,
+10m, 15m and 30m. While both services consume it, each message goes to one
+replica of either; fga-sync stops with its `ACCESS_MUTATION_ENABLED=false`,
+and is turned back on before the indexer's flag is turned off to roll back.
+Producers do not change.
+
+- The body is fga-sync's generic message, applied with the write semantics
+  above. A body whose `operation` differs from its subject is terminated.
+- A message is acknowledged once its tuples are written and the cache is
+  invalidated, terminated when it is rejected, and left for redelivery on any
+  transient error, including a failed invalidation. A rejection that comes
+  after part of the write landed, and whose invalidation failed, is also left
+  for redelivery rather than terminated. It is never Nak'ed. One
+  attempt is limited to 90s, including the wait for a busy object lease. The
+  cache invalidation after a write has its own 5s limit, so it still runs when
+  the write used the whole 90s.
+- The indexer refuses to start with the flag on unless `OPENFGA_API_URL`,
+  `OPENFGA_STORE_ID` and `OPENFGA_AUTH_MODEL_ID` are set, the lock bucket
+  exists with a TTL of at least 60s, and the cache is `CACHE_BACKEND=natskv`
+  with `CACHE_BUCKET=fga-sync-cache` and that KV bucket exists, so each write
+  invalidates the cache fga-sync answers from.
+- A message that exhausts its deliveries is logged as `legacy access mutation
+  exhausted max deliveries` by the replica of either service that receives
+  the max-delivery advisory, in fga-sync's queue group `lfx.fga-sync.queue`.
+  Each failed attempt is logged as `legacy access mutation failed`, with
+  `classification` `transient` or `terminal`; a failed settle is logged the
+  same way with `acknowledgement` or `termination_acknowledgement`.
+- On shutdown the consumer stops fetching first and gives the message in
+  flight 5s to finish before canceling it; a canceled message is redelivered
+  after its BackOff step.
 
 ### Idempotence and retry
 

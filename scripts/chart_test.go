@@ -306,6 +306,25 @@ func TestFGAChartSettings(t *testing.T) {
 	}
 }
 
+// LEGACY_ACCESS_MUTATION_ENABLED is rendered off by default, so the indexer
+// leaves fga-sync's stream to fga-sync until an environment turns it on.
+func TestLegacyAccessMutationChartSetting(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"default is off", nil, "false"},
+		{"on", []string{"--set", "legacyAccessMutation.enabled=true"}, "true"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			output, err := renderIndexerChartArgs(t, tt.flags...)
+			require.NoError(t, err, "%s", output)
+			require.Contains(t, output, "name: LEGACY_ACCESS_MUTATION_ENABLED\n              value: \""+tt.want+"\"")
+		})
+	}
+}
+
 // TestJWTChartActorAudiences renders actor-evidence audiences only when set,
 // leaves the publisher audiences unchanged, and checks the application parses
 // the rendered value back to the same list.

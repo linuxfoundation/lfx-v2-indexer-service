@@ -75,6 +75,11 @@ type Container struct {
 	fgaWriter *fga.Writer
 	// DeliveryDispatcher orders request/reply deliveries per object.
 	DeliveryDispatcher *application.OrderedDispatcher
+	// LegacyAccessHandler and LegacyAccessAdvisoryHandler serve
+	// lfx-v2-fga-sync's fga-sync-events stream when
+	// LEGACY_ACCESS_MUTATION_ENABLED is set, and are nil otherwise.
+	LegacyAccessHandler         *application.LegacyAccessHandler
+	LegacyAccessAdvisoryHandler *application.LegacyAccessAdvisoryHandler
 
 	// Handlers (consolidated)
 	HealthHandler          *handlers.HealthHandler
@@ -444,7 +449,10 @@ func (c *Container) initializeApplication() error {
 	}
 
 	c.initializeDelivery()
-	return c.initializeAccessCheck()
+	if err := c.initializeAccessCheck(); err != nil {
+		return err
+	}
+	return c.initializeLegacyAccessMutation()
 }
 
 // initializeAccessCheck wires the lfx.access_check.* handlers when
@@ -489,13 +497,100 @@ func (c *Container) initializeAccessCheck() error {
 	return nil
 }
 
+// legacyAccessStartupTimeout bounds the bucket checks at startup.
+const legacyAccessStartupTimeout = 5 * time.Second
+
+// initializeLegacyAccessMutation builds the fga-sync-events handlers when
+// LEGACY_ACCESS_MUTATION_ENABLED is set. It refuses to start with
+// LEGACY_ACCESS_MUTATION_ENABLED when a tuple write could not land or could
+// leave a cached answer live. The consumer shares fga-sync's durable consumer,
+// so a replica that fails every message holds each one through its whole
+// retry budget, and with one message in flight fga-sync waits on it too.
+func (c *Container) initializeLegacyAccessMutation() error {
+	if !c.Config.LegacyAccessMutation.Enabled {
+		return nil
+	}
+	if c.fgaWriter == nil {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the FGA writer: set OPENFGA_API_URL and connect to NATS")
+	}
+	// A setting the OpenFGA SDK refuses leaves a non-nil writer that fails
+	// every Apply, so each message would exhaust its deliveries unapplied.
+	if _, err := c.fgaWriter.Checker(); err != nil {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the FGA writer: %w", err)
+	}
+	// Without a store ID every write fails until the background lookup finds
+	// the store; without a model ID writes can use another model than
+	// fga-sync's. lfx-v2-fga-sync refuses to start without either.
+	fgaCfg := fga.ConfigFromEnv()
+	if fgaCfg.StoreID == "" {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires OPENFGA_STORE_ID")
+	}
+	if fgaCfg.AuthModelID == "" {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires OPENFGA_AUTH_MODEL_ID")
+	}
+	// fga-sync answers access checks from its NATS KV bucket until it is
+	// retired, so writes must invalidate that bucket and no other.
+	if c.checkCache() == nil || c.FGACache.Backend != config.CacheBackendNATSKV {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BACKEND natskv with a usable cache; " +
+			"a natskv cache with an invalid setting is turned off with an earlier warning")
+	}
+	if c.Config.Cache.Bucket != constants.SharedFGACacheBucket {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BUCKET %s", constants.SharedFGACacheBucket)
+	}
+	// Both buckets bind lazily on first use; check them now. The lease bucket
+	// gets the rule each write applies. A missing cache bucket would fail
+	// every invalidation, and so every message.
+	js, err := jetstream.New(c.NATSConnection)
+	if err != nil {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires JetStream: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), legacyAccessStartupTimeout)
+	defer cancel()
+	if err := fga.CheckLeaseBucket(ctx, js, fga.ConfigFromEnv().LockBucket); err != nil {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the FGA lock bucket: %w", err)
+	}
+	if _, err := js.KeyValue(ctx, constants.SharedFGACacheBucket); err != nil {
+		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the KV bucket %s: %w", constants.SharedFGACacheBucket, err)
+	}
+	c.LegacyAccessHandler = application.NewLegacyAccessHandler(c.FGAWriter, c.checkCache(), c.Logger)
+	c.LegacyAccessAdvisoryHandler = application.NewLegacyAccessAdvisoryHandler(c.MessagingRepository, c.Logger)
+	return nil
+}
+
+// startLegacyAccessMutation subscribes to max-delivery advisories, then
+// attaches to fga-sync's durable consumer, in fga-sync's order. A failure of
+// either stops startup, as it does in fga-sync.
+func (c *Container) startLegacyAccessMutation(ctx context.Context) error {
+	if c.LegacyAccessHandler == nil {
+		return nil
+	}
+	if err := c.MessagingRepository.SubscribeLegacyAccessAdvisory(ctx, c.LegacyAccessAdvisoryHandler.Handle); err != nil {
+		return fmt.Errorf("failed to start max-delivery advisory subscription: %w", err)
+	}
+	if err := c.MessagingRepository.ConsumeLegacyAccess(ctx, c.LegacyAccessHandler.Process); err != nil {
+		return fmt.Errorf("failed to start legacy access mutation consumer: %w", err)
+	}
+	return nil
+}
+
 // initializeDelivery wires the lfx.indexer.index.* handler. Without an OpenFGA
 // connection the FGA half replies transient, so index-only requests still work.
 func (c *Container) initializeDelivery() {
 	if c.FGAWriter == nil {
 		c.FGAWriter = c.newFGAWriter()
 	}
-	handler := application.NewDeliveryHandler(c.MessageProcessor, c.FGAWriter, c.checkCache(), c.Config.NATS.RequestTimeout, c.Logger)
+	// Without the shared cache a tuple write leaves fga-sync's cached answers
+	// live for up to its 3h TTL, so the FGA half replies transient until the
+	// cache is configured. c.FGAWriter itself stays, because access checks
+	// are allowed without a cache.
+	writer := c.FGAWriter
+	cache := c.checkCache()
+	if cache == nil {
+		writer = notConfiguredFGAWriter{}
+		logging.WithComponent(c.Logger, constants.ComponentContainer).Info(
+			"No FGA cache backend; request/reply FGA operations reply transient")
+	}
+	handler := application.NewDeliveryHandler(c.MessageProcessor, writer, cache, c.Config.NATS.RequestTimeout, c.Logger)
 	c.DeliveryDispatcher = application.NewOrderedDispatcher(handler, c.Config.NATS.WorkerCount)
 	c.MessageProcessor.ConfigureDelivery(c.Config.NATS.IndexerIndexSubject, c.DeliveryDispatcher.Dispatch)
 }
@@ -700,7 +795,7 @@ func (c *Container) SetupNATSSubscriptions(ctx context.Context) error {
 		return fmt.Errorf("failed to start access check subscriptions: %w", err)
 	}
 
-	return nil
+	return c.startLegacyAccessMutation(ctx)
 }
 
 // HealthCheck performs a comprehensive health check on all services using the health service

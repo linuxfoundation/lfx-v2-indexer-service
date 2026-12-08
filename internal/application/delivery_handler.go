@@ -47,8 +47,7 @@ type deliveryRequest struct {
 // replies OK only when every half present has landed.
 type DeliveryHandler struct {
 	index   indexProcessor
-	fga     contracts.FGAWriter
-	cache   contracts.FGACache
+	fga     fgaApplier
 	timeout time.Duration
 	metrics *deliveryMetrics
 	logger  *slog.Logger
@@ -57,13 +56,13 @@ type DeliveryHandler struct {
 // NewDeliveryHandler builds the handler. A nil cache means the indexer has no
 // FGA cache backend, so there is nothing to invalidate after a tuple change.
 func NewDeliveryHandler(index indexProcessor, fga contracts.FGAWriter, cache contracts.FGACache, timeout time.Duration, logger *slog.Logger) *DeliveryHandler {
+	logger = logging.WithComponent(logger, "delivery_handler")
 	return &DeliveryHandler{
 		index:   index,
-		fga:     fga,
-		cache:   cache,
+		fga:     fgaApplier{fga: fga, cache: cache, logger: logger},
 		timeout: timeout,
 		metrics: defaultDeliveryMetrics(),
-		logger:  logging.WithComponent(logger, "delivery_handler"),
+		logger:  logger,
 	}
 }
 
@@ -156,60 +155,12 @@ func (h *DeliveryHandler) runIndex(ctx context.Context, req *deliveryRequest) *d
 func (h *DeliveryHandler) runFGA(ctx context.Context, req *deliveryRequest) *deliveryFailure {
 	start := time.Now()
 	defer func() { h.metrics.elapsed(ctx, halfFGA, time.Since(start)) }()
-	// Read before Apply, so Invalidate can tell whether another writer
-	// invalidated while this write was in flight. A failed read only costs
-	// the seed.
-	var before contracts.InvalidationMarker
-	var beforeErr error
-	if h.cache != nil {
-		before, beforeErr = h.cache.CurrentMarker(ctx)
+	out := h.fga.apply(ctx, req.objectType, req.fga)
+	if out.writeErr != nil {
+		return classifyFGAError(out.writeErr)
 	}
-	result, err := h.fga.Apply(ctx, req.objectType, req.fga)
-	var failure *deliveryFailure
-	if err != nil {
-		failure = classifyFGAError(err)
-	}
-	// A successful Apply invalidates even when it changed nothing: it may be
-	// the replay of a request whose tuples landed but whose invalidation
-	// failed, and that replay must not reply OK over a stale cache. A failed
-	// Apply invalidates only if an earlier batch landed. Only a clean write
-	// seeds.
-	if h.cache == nil || (err != nil && !result.Changed) {
-		return failure
-	}
-	seedKeys := result.SeedKeys
-	if err != nil || beforeErr != nil {
-		seedKeys = nil
-	}
-	if invalidation := h.invalidate(ctx, req, seedKeys, before); failure == nil {
-		failure = invalidation
-	}
-	return failure
-}
-
-// invalidate advances the shared cache marker before the reply, so no check
-// answered from an entry cached before this request is served again.
-// Seeding only adds entries newer than the marker, and only when no other
-// writer invalidated since before; a skipped or failed seed costs a cache
-// miss, never a wrong answer.
-func (h *DeliveryHandler) invalidate(
-	ctx context.Context, req *deliveryRequest, seedKeys []string, before contracts.InvalidationMarker,
-) *deliveryFailure {
-	logger := logging.FromContext(ctx, h.logger)
-	// Detached so a request that hit its deadline after tuples landed still
-	// invalidates.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheInvalidationTimeout)
-	defer cancel()
-	marker, onlyMine, err := h.cache.Invalidate(ctx, before)
-	if err != nil {
-		logger.Error("FGA cache invalidation failed after an FGA write", "object_type", req.objectType, "error", err.Error())
+	if out.invalidateErr != nil {
 		return transient(halfFGA, "cache invalidation failed")
-	}
-	if len(seedKeys) == 0 || !onlyMine {
-		return nil
-	}
-	if err := h.cache.Seed(ctx, seedKeys, marker); err != nil {
-		logger.Warn("FGA cache seed failed", "object_type", req.objectType, "keys", len(seedKeys), "error", err.Error())
 	}
 	return nil
 }

@@ -199,6 +199,8 @@ spec:
               value: {{ .Values.openfga.lockBucket.name | quote }}
             - name: ACCESS_CHECK_ENABLED
               value: {{ .Values.accessCheck.enabled | quote }}
+            - name: LEGACY_ACCESS_MUTATION_ENABLED
+              value: {{ .Values.legacyAccessMutation.enabled | quote }}
             - name: CACHE_BACKEND
               value: {{ .Values.cache.backend | quote }}
             - name: CACHE_TIMEOUT

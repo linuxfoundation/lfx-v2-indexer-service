@@ -389,7 +389,7 @@ LOG_FORMAT=text                              # Log format (text,json)
 JANITOR_ENABLED=true                         # Enable cleanup service (default: true)
 
 # OpenFGA writes for the fga half of lfx.indexer.index.* (off when the URL is unset)
-OPENFGA_API_URL=                             # e.g. http://localhost:8080; unset makes FGA requests reply transient
+OPENFGA_API_URL=                             # e.g. http://localhost:8080; unset, or CACHE_BACKEND=none, makes FGA requests reply transient
 OPENFGA_STORE_NAME=lfx-core                  # Store looked up by name when OPENFGA_STORE_ID is unset
 OPENFGA_STORE_ID=                            # Optional; skips the lookup
 OPENFGA_AUTH_MODEL_ID=                       # Optional; pins writes to this model (default: the store's latest); the FGA cache reads and writes entries only when set to a well-formed model ID
@@ -397,6 +397,9 @@ OPENFGA_LOCK_BUCKET=indexer-fga-locks        # NATS KV bucket with a TTL of at l
 
 # Answer lfx.access_check.request and lfx.access_check.read_tuples (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, and CACHE_BACKEND natskv or none)
 ACCESS_CHECK_ENABLED=false
+
+# Consume lfx-v2-fga-sync's fga-sync-events stream through its durable consumer (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, OPENFGA_LOCK_BUCKET with a TTL of at least 60s, CACHE_BACKEND natskv and CACHE_BUCKET fga-sync-cache, and that KV bucket must exist)
+LEGACY_ACCESS_MUTATION_ENABLED=false
 
 # FGA check cache (off by default; run.sh sets natskv, so set it yourself with make run)
 CACHE_BACKEND=none                           # natskv, valkey or none
@@ -410,8 +413,15 @@ VALKEY_USERNAME_FILE=                        # Optional file holding the ACL use
 VALKEY_PASSWORD_FILE=                        # Optional file holding the password; no AUTH when unset
 ```
 
-The cache is never required. If the store is missing or unreachable, or a cache
-setting is invalid, the indexer logs a warning (at most one per retry interval),
+The cache is not required to start, except with
+`LEGACY_ACCESS_MUTATION_ENABLED=true`. Access checks and index-only requests
+work without it. With `CACHE_BACKEND=none`, or a cache turned off by an
+invalid setting, an FGA write on `lfx.indexer.index.*` replies transient and
+writes nothing, because it could not invalidate lfx-v2-fga-sync's cached
+answers. With a cache that is set up but unreachable, the tuples are written
+and the reply stays transient until an invalidation succeeds
+([contract](docs/indexer-contract.md#cache-invalidation)). If the store is
+missing or unreachable, or a cache setting is invalid, the indexer logs a warning (at most one per retry interval),
 answers without the cache, and keeps running. Invalid settings include an
 unknown `CACHE_BACKEND`, `valkey` without `VALKEY_ADDR`, a duration or boolean
 that does not parse, a non-positive duration, and a credential file that cannot
@@ -441,6 +451,10 @@ The cache exports these OpenTelemetry counters:
 | `fga_cache.errors` | Calls that failed in the store; the cache is then bypassed until it recovers |
 | `fga_cache.bypasses` | Calls that skipped the store because the cache was down or saturated |
 | `fga_cache.invalidations_overtaken` | Invalidations that could not show they were the only one since the write's marker read (another invalidation landed, or the conditional write failed); their seeds are skipped. Also counts `natskv` seeds skipped or removed because a scoped fga-sync marker for their keys moved, or `inv.model` names another model than the pinned one (or is missing after it did, until it names the pinned model again or the indexer restarts). Seeds skipped after a failed marker read are usually counted here too |
+
+The legacy stream consumer exports `indexer_legacy_access.acknowledged`,
+`indexer_legacy_access.transient`, `indexer_legacy_access.terminated` and
+`indexer_legacy_access.max_deliveries_exhausted`.
 
 In the Helm chart, set `cache.backend` (default `none`) and the other `cache.*`
 values. A local Helm install that should use the cache sets
@@ -478,8 +492,10 @@ for the formulas and first-type bootstrap sequence.
 | `lfx.indexer.index.>` | Combined index and FGA request/reply ([contract](docs/indexer-contract.md)) | `lfx.indexer.index.committee` | Queue group distribution |
 | `lfx.access_check.request` | Batch authorization check, when `ACCESS_CHECK_ENABLED=true` | `project:proj-123#viewer@user:alice` | `lfx.fga-sync.queue` |
 | `lfx.access_check.read_tuples` | Direct tuples for a user and object type, when `ACCESS_CHECK_ENABLED=true` | `{"user":"user:alice","object_type":"project"}` | `lfx.fga-sync.queue` |
+| `lfx.fga-sync.update_access`, `delete_access`, `member_put`, `member_remove` | Legacy FGA operations from the `fga-sync-events` stream, when `LEGACY_ACCESS_MUTATION_ENABLED=true` ([contract](docs/indexer-contract.md#consuming-the-legacy-stream)) | `{"object_type":"committee","operation":"delete_access","data":{"uid":"c1"}}` | fga-sync's durable consumer `fga-sync-access-mutation-consumer` |
 
 **Queue Group**: `lfx.indexer.queue`, except the two access-check subjects
+and the legacy FGA subjects
 
 The access-check subjects join lfx-v2-fga-sync's queue group, so while both
 services subscribe each request is answered by one replica of either. Requests

@@ -448,6 +448,18 @@ openfga:
 accessCheck:
   enabled: false
 
+# legacyAccessMutation makes the indexer consume lfx-v2-fga-sync's
+# fga-sync-events stream (lfx.fga-sync.update_access, delete_access,
+# member_put, member_remove) through fga-sync's own durable consumer, so each
+# message goes to one replica of either service. Enabling it requires
+# openfga.apiUrl, the OpenFGA store ID and authorization model ID, the lock
+# bucket (openfga.lockBucket) with a ttl of at least 60s, and cache.backend
+# natskv with cache.bucket fga-sync-cache, an existing bucket, so a write
+# invalidates the cache fga-sync answers from: the indexer fails to start
+# without them. Run the lock bucket at 3 replicas wherever this is on.
+legacyAccessMutation:
+  enabled: false
+
 # networkPolicy restricts the indexer pods' egress to the ports below (and DNS)
 networkPolicy:
   # enabled renders templates/networkpolicy.yaml

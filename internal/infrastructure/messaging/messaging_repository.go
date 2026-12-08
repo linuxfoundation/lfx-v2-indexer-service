@@ -54,6 +54,10 @@ type MessagingRepository struct {
 	// durable-consumer-wide (cluster-wide) limit shared across every pod
 	// running this deployment, unlike workerCount which is per-pod.
 	maxAckPending int
+	// legacyConsumer and legacyAdvisorySub are set by ConsumeLegacyAccess and
+	// SubscribeLegacyAccessAdvisory, and stopped first on drain.
+	legacyConsumer    *legacyAccessConsumer
+	legacyAdvisorySub *nats.Subscription
 }
 
 // NewMessagingRepository creates a new NATS messaging repository with auth delegation
@@ -600,6 +604,8 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	serveSubs := r.serveSubs
 	consumeContexts := r.consumeContexts
 	r.consumeContexts = nil
+	legacyConsumer, legacyAdvisorySub := r.legacyConsumer, r.legacyAdvisorySub
+	r.legacyConsumer, r.legacyAdvisorySub = nil, nil
 	r.mu.Unlock()
 
 	// Record the deadline before stopping consumers so the entire
@@ -624,15 +630,32 @@ func (r *MessagingRepository) DrainWithTimeout() error {
 	// The fix: after Stop(), wait for cc.Closed() which is closed only after
 	// the internal goroutine has fully exited and will never call our callback
 	// again. Only then is it safe to wait on jsWg.
-	for _, cc := range consumeContexts {
+	// Signal every consumer before waiting on any, so a slow one cannot
+	// spend the shared deadline while the others keep fetching. The legacy
+	// consumer is waited on first: its in-flight delivery gets
+	// legacyAccessShutdownGrace before it is canceled and left for
+	// redelivery, and it must settle while the connection is open.
+	// Each Closed channel is taken before Stop: once the subscription is
+	// unsubscribed, nats.go returns an already-closed channel even while
+	// the last callback is still running.
+	r.signalLegacyAccessStop(legacyConsumer, legacyAdvisorySub)
+	closed := make([]<-chan struct{}, len(consumeContexts))
+	for i, cc := range consumeContexts {
+		closed[i] = cc.Closed()
+		cc.Stop()
+	}
+	if legacyConsumer != nil {
+		legacyConsumer.awaitStop(deadline)
+	}
+
+	for _, consumerClosed := range closed {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			r.logger.Warn("Drain budget exhausted before all JetStream consumers stopped")
 			break
 		}
-		cc.Stop()
 		select {
-		case <-cc.Closed():
+		case <-consumerClosed:
 		case <-time.After(remaining):
 			r.logger.Warn("Timed out waiting for JetStream consumer to close",
 				"remaining", remaining)
