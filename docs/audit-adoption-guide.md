@@ -109,9 +109,8 @@ classification". In code:
 
 These paths refresh the index with an ordinary `created` or `updated` message.
 Moved to the audit envelope as they are, each would record a false `mutation`.
-Each should use `reindex` (or `backfill` for seeding), and the fix belongs to
-the service's migration ticket. Source read at each repository's `main` on
-2026-12-09.
+Each should use `reindex` (or `backfill` for seeding) when the service adopts
+the audit envelope. Source read at each repository's `main` on 2026-12-09.
 
 | Service (commit) | Path |
 | --- | --- |

@@ -280,7 +280,7 @@ document. The stored `object_ref` and resource ID remain unchanged.
 | `history_check_object` | `IndexingConfig.HistoryCheckObject` | Compatibility field; prefer `history_check_query` |
 | `history_check_relation` | `IndexingConfig.HistoryCheckRelation` | Compatibility field; prefer `history_check_query` |
 | `access_check_query` | `{AccessCheckObject}#{AccessCheckRelation}` | Used by query-service to build FGA check |
-| `history_check_query` | `{HistoryCheckObject}#{HistoryCheckRelation}` | History authorization metadata; no history query endpoint is implemented yet |
+| `history_check_query` | `{HistoryCheckObject}#{HistoryCheckRelation}` | History authorization metadata; query-service serves history on `GET /query/resources/history` (see its [history query contract](https://github.com/linuxfoundation/lfx-v2-query-service/blob/0acaf4b7/docs/audit-history-query.md)) |
 | `latest` | Set by indexer | `true` for current version only |
 | `audit_source_revision`, `audit_event_key`, `audit_event_fingerprint` | Audited current write only (disabled by default) | Internal atomic source-revision ordering and retry identity; unindexed, not returned by query-service's explicit source includes |
 | `audit_mutation_key`, `audit_mutation_fingerprint` | Audited current write only (disabled by default) | Preserve mutation identity across same-revision projection rebuilds; unindexed |
