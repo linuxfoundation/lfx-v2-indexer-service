@@ -18,17 +18,20 @@ guide and a linked document disagree, the linked document wins.
 - Send it in the combined request/reply envelope on
   `lfx.indexer.index.{object_type}`, so the index write, the FGA operation and
   the audit event land together, and keep your outbox row until the reply says
-  so. See [Request/reply delivery](indexer-contract.md#requestreply-delivery-lfxindexerindexobject_type)
+  so. A `historical_import` request must omit `fga`; the indexer rejects it
+  otherwise. See [Request/reply delivery](indexer-contract.md#requestreply-delivery-lfxindexerindexobject_type)
   and its [reference helper](indexer-contract.md#reference-helper).
 - Freeze the event where your data is authoritative. If the data lives in an
   external system of record rather than your own database, follow the publisher
   source classes being added to [audit-v2-contract.md](audit-v2-contract.md) by
-  indexer PR #113.
+  [indexer PR #113](https://github.com/linuxfoundation/lfx-v2-indexer-service/pull/113).
 
 ## Choose the origin
 
-Only an audited `mutation` creates a history revision. Everything else updates
-the search projection without adding history.
+An audited `mutation` adds a history revision and updates the search
+projection. `reindex`, `backfill` and `sync_echo` update the projection without
+adding history. `historical_import` adds history and never touches the
+projection.
 
 | Change | `origin` | `content` | `resource_revision` |
 | --- | --- | --- | --- |
@@ -51,8 +54,9 @@ cannot overwrite a revision-guarded document; unlisted types keep their legacy
 behavior. To add a type, follow
 [Provisioning and rollout](audit-rollout.md#provisioning-and-rollout):
 
-1. Get the type's content schema approved in the publisher policy, with both
-   `mutation` and `backfill` allowed (step 4).
+1. Get the type's content schema approved in the publisher policy, with
+   `mutation` and `backfill` allowed, plus `reindex` and `sync_echo` if the
+   service sends them (step 4).
 2. Add the type to `audit.requiredTypes`, with legacy and audited dispatch for
    it paused, and wait until every indexer replica runs the new configuration
    (step 4).
@@ -62,10 +66,14 @@ behavior. To add a type, follow
 
 ## History authorization
 
-History reads are authorized per message, not by a separate policy. Set
+Every message must carry history authorization metadata. Set
 `HistoryCheckObject` and `HistoryCheckRelation` in `IndexingConfig` (for
 example `vote:<uid>` and `auditor`); the indexer stores them as
-`history_check_query`. See [Required: `IndexingConfig`](indexer-contract.md#required-indexingconfig).
+`history_check_query`. This is metadata, not enforcement: the history-query
+endpoint is owned by query-service and is not implemented yet, and a separate
+history-read policy must still govern deleted resources and former, private
+or cross-project states. See [Required: `IndexingConfig`](indexer-contract.md#required-indexingconfig)
+and [Scope, deletion, and current-resource data](audit-v2-contract.md#scope-deletion-and-current-resource-data).
 
 ## Attribution
 
@@ -75,7 +83,9 @@ Send `attribution.actor_ref` (who initiated the change) and
 send names, emails or profiles; the indexer verifies the evidence and keeps the
 identity itself. See
 [Attribution and authentication](audit-v2-contract.md#attribution-and-authentication).
-The remaining attribution work is tracked in ops#1527.
+The remaining attribution work is tracked in
+[ops#1527](https://github.com/linuxfoundation/lfx-self-serve-ops/issues/1527).
+In this guide, `ops#N` means issue N in `linuxfoundation/lfx-self-serve-ops`.
 
 ## Worked example: committee-service
 
