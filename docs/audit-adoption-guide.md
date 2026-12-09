@@ -123,5 +123,3 @@ the service's migration ticket. Source read at each repository's `main` on
 | mailing-list (`7c04bc1`) | `scripts/reindex_mailing_lists/main.go:4-5` | ops#2058 |
 | voting (`ff3b448`) | `scripts/reindex-vote-responses/reindex.go:117` | ops#2057 (keeps its own audit log) |
 | member (`159786d`) | `internal/service/backfill_runner.go:402` | no adoption ticket yet |
-
-`lfx-v2-persona-service` was not searched.
