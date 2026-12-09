@@ -89,7 +89,6 @@ identity itself. See
 [Attribution and authentication](audit-v2-contract.md#attribution-and-authentication).
 The remaining attribution work is tracked in
 [ops#1527](https://github.com/linuxfoundation/lfx-self-serve-ops/issues/1527).
-In this guide, `ops#N` means issue N in `linuxfoundation/lfx-self-serve-ops`.
 
 ## Worked example: committee-service
 
@@ -114,12 +113,12 @@ Each should use `reindex` (or `backfill` for seeding), and the fix belongs to
 the service's migration ticket. Source read at each repository's `main` on
 2026-12-09.
 
-| Service (commit) | Path | Tracked in |
-| --- | --- | --- |
-| campaign (`54cff194`) | `internal/infrastructure/postgres/reindex_repo.go:88` | ops#2024 |
-| committee (`4234f062`) | `cmd/committee-cli/commands/sync/reindex_settings.go:145` | ops#1309 |
-| project (`47836ce`) | `cmd/project-cli/commands/sync/reindex_projects_runner.go:258-261` | ops#2025 |
-| meeting (`2a8dea3`) | `scripts/reindex_meetings/main.go:4-5` | ops#2059 |
-| mailing-list (`7c04bc1`) | `scripts/reindex_mailing_lists/main.go:4-5` | ops#2058 |
-| voting (`ff3b448`) | `scripts/reindex-vote-responses/reindex.go:117` | ops#2057 (keeps its own audit log) |
-| member (`159786d`) | `internal/service/backfill_runner.go:402` | no adoption ticket yet |
+| Service (commit) | Path |
+| --- | --- |
+| campaign (`54cff194`) | `internal/infrastructure/postgres/reindex_repo.go:88` |
+| committee (`4234f062`) | `cmd/committee-cli/commands/sync/reindex_settings.go:145` |
+| project (`47836ce`) | `cmd/project-cli/commands/sync/reindex_projects_runner.go:258-261` |
+| meeting (`2a8dea3`) | `scripts/reindex_meetings/main.go:4-5` |
+| mailing-list (`7c04bc1`) | `scripts/reindex_mailing_lists/main.go:4-5` |
+| voting (`ff3b448`) | `scripts/reindex-vote-responses/reindex.go:117` |
+| member (`159786d`) | `internal/service/backfill_runner.go:402` |
