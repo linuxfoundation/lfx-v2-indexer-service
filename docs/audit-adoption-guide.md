@@ -68,11 +68,15 @@ behavior. To add a type, follow
 
 Every message must carry history authorization metadata. Set
 `HistoryCheckObject` and `HistoryCheckRelation` in `IndexingConfig` (for
-example `vote:<uid>` and `auditor`); the indexer stores them as
-`history_check_query`. This is metadata, not enforcement: the history-query
-endpoint is owned by query-service and is not implemented yet, and a separate
-history-read policy must still govern deleted resources and former, private
-or cross-project states. See [Required: `IndexingConfig`](indexer-contract.md#required-indexingconfig)
+example `vote:<uid>` and `auditor`). History records keep them as
+`history_check_object` and `history_check_relation`; the current-resource
+document also gets the derived `history_check_query`. query-service checks
+every history event against them, using current grants, on
+`GET /query/resources/history`; see its
+[history query contract](https://github.com/linuxfoundation/lfx-v2-query-service/blob/0acaf4b7/docs/audit-history-query.md).
+That check does not special-case deleted resources, so a separate history-read
+policy must still govern deleted resources and former, private or
+cross-project states. See [Required: `IndexingConfig`](indexer-contract.md#required-indexingconfig)
 and [Scope, deletion, and current-resource data](audit-v2-contract.md#scope-deletion-and-current-resource-data).
 
 ## Attribution
