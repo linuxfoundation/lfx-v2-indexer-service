@@ -26,6 +26,8 @@ helpers, and preflight validators. Runtime processing is **disabled by default**
 It is rejected before indexing/authentication side effects until explicitly
 enabled with a trusted publisher/schema policy and private history index; see
 [rollout requirements](audit-rollout.md).
+Service owners adopting it start with the
+[audit adoption guide](audit-adoption-guide.md).
 The versioned attribution contract accepts actor refs and optional JWT evidence,
 never publisher profiles, retained identity or verification flags. The indexer
 verifies evidence, strips credentials and retains only username/email on first
