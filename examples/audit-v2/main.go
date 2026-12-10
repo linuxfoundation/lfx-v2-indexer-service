@@ -38,8 +38,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// Commit these bytes and objectType with the mutation, in one source DB
-	// transaction. This example does not implement a transactional outbox.
+	// Persist these bytes and objectType once at the publisher's freeze point:
+	// in the mutation's source DB transaction for platform-owned data, or at the
+	// CDC outbox insert for an external system of record (see the contract's
+	// "Publisher source classes"). This example does not implement an outbox.
 	outboxJSON, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -113,8 +115,9 @@ func buildEvent() (*types.MessageV2, error) {
 		},
 		Audit: types.AuditEvent{
 			// These fixed fixture values represent one committed source event.
-			// Real publishers allocate once in the mutation transaction, not here
-			// in the relay and not again on retries or new process starts.
+			// Real publishers allocate once at the freeze point (mutation
+			// transaction or CDC outbox insert), not here in the relay and not
+			// again on retries or new process starts.
 			EventID: "fixture-event-1", Publisher: "test-publisher",
 			OccurredAt: time.Date(2026, 10, 29, 16, 0, 0, 0, time.UTC), ResourceRevision: 42,
 			Origin: types.AuditOriginMutation, Attribution: attribution,

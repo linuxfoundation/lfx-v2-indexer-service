@@ -64,8 +64,9 @@ type MessageV2Options struct {
 	Audit          AuditEvent
 }
 
-// MessageV2 is a validated, frozen event suitable for an approved transactional
-// outbox. Its JSON has null transport headers, never a dispatch credential.
+// MessageV2 is a validated, frozen event suitable for an approved durable
+// outbox, whether transactional or CDC-fed. Its JSON has null transport
+// headers, never a dispatch credential.
 // Optional actor JWTs remain until the source outbox retention limit; protect
 // that store accordingly. The indexer never persists those credentials.
 // Store the resource type alongside the JSON; neither is an authorization grant.

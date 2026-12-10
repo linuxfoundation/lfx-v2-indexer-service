@@ -3,10 +3,14 @@
 
 # Audited indexer rollout and recovery (schema version 2)
 
-**Default: disabled.** Do not enable audited publishers until the producer has
-adopted the immutable PostgreSQL mutation/outbox handoff (#4615), its approved
-snapshot schema has been reviewed, and every indexer replica understands version
-2. The history-query endpoint (#4618) has its own authorization rollout.
+**Default: disabled.** Do not enable an audited publisher until three things are
+true. First, the producer has adopted an approved immutable outbox handoff
+(#4615): a PostgreSQL mutation/outbox transaction for platform-owned data, or a
+CDC outbox insert with a monitored error log for an external system of record
+(see [publisher source classes](audit-v2-contract.md#publisher-source-classes)).
+Second, its approved snapshot schema has been reviewed. Third, every indexer
+replica understands version 2. The history-query endpoint (#4618) has its own
+authorization rollout.
 
 ## Publisher policy
 
@@ -281,9 +285,21 @@ OpenSearch cluster before turning on publisher delivery.
   so these cases are detected even when no handler-error alert fires.
   The log is a detection signal, **not** a durable repair queue. The stream
   expires after 24h or 10 GiB; the publisher's PostgreSQL outbox must
-  remain the original credential-free repair source, preserving event ID,
+  remain the original repair source, with no transport or dispatch
+  credentials (frozen actor JWT evidence is allowed), preserving event ID,
   source revision, occurrence time and approved snapshots. A broker PubAck
   alone is not proof of successful history/current writes.
+- For external system-of-record publishers, alert on the CDC ingester's
+  outbox-insert error log and on its attribution-correlation fallback log. An
+  outbox-insert failure blocks later changes to that resource. Repair it from the
+  source's change feed/replay with the same deterministic event ID before that
+  replay window expires, then release the held changes in source order. If it
+  cannot be repaired, record the coverage gap. Then re-seed the resource's
+  baseline at a recorded source revision or feed position, and resume CDC strictly
+  after it. Finally, reconcile the current projection with a separately
+  identified `reindex` event at the baseline revision, or a `deleted` tombstone
+  if the resource is gone; this creates no history. Correlation fallback is not
+  a gap; the change is recorded with the publisher's service actor.
 - Alert on janitor warnings containing `visibility retries exhausted;
   reconciliation required`. They mean the canonical document was still missing
   from search after 12 delayed retries; inspect missing revision metadata,
