@@ -324,6 +324,20 @@ deployment:
   labels:
     openfga-store: "lfx-core"
 
+# serviceAccount configures the service account the Deployment runs as.
+# The Helm hook Jobs don't use it: they run before regular resources exist.
+serviceAccount:
+  # create specifies whether the chart creates the service account
+  create: true
+  # name of the service account; defaults to the chart name when create is
+  # true, which matches the IRSA role, and to "default" otherwise
+  name: ""
+  # annotations, e.g. eks.amazonaws.com/role-arn for IRSA
+  annotations: {}
+  # automountServiceAccountToken matches the "default" service account the
+  # Deployment used before
+  automountServiceAccountToken: true
+
 # podAnnotations are additional annotations applied to the pod template.
 # Example:
 #   prometheus.io/scrape: "true"

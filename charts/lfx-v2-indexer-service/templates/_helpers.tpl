@@ -39,3 +39,15 @@ Keep milliseconds until the final grace rounding so sub-second waits aren't lost
 {{- $_ := set $body "settings" (dict "index" (dict "number_of_shards" (.job.numberOfShards | int) "number_of_replicas" (.job.numberOfReplicas | int))) -}}
 {{- toJson $body -}}
 {{- end -}}
+
+{{/*
+Service account the Deployment runs as. When the chart creates one, it
+defaults to the chart name, which the IRSA role in lfx-v2-opentofu trusts.
+*/}}
+{{- define "lfx-v2-indexer-service.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{- .Values.serviceAccount.name | default .Chart.Name -}}
+{{- else -}}
+{{- .Values.serviceAccount.name | default "default" -}}
+{{- end -}}
+{{- end -}}
