@@ -201,6 +201,8 @@ spec:
               value: {{ .Values.accessCheck.enabled | quote }}
             - name: LEGACY_ACCESS_MUTATION_ENABLED
               value: {{ .Values.legacyAccessMutation.enabled | quote }}
+            - name: FGA_SYNC_RETIRED
+              value: {{ .Values.fgaSyncRetired | quote }}
             - name: CACHE_BACKEND
               value: {{ .Values.cache.backend | quote }}
             - name: CACHE_TIMEOUT

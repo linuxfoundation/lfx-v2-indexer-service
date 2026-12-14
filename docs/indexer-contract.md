@@ -650,7 +650,9 @@ Producers do not change.
   `OPENFGA_STORE_ID` and `OPENFGA_AUTH_MODEL_ID` are set, the lock bucket
   exists with a TTL of at least 60s, and the cache is `CACHE_BACKEND=natskv`
   with `CACHE_BUCKET=fga-sync-cache` and that KV bucket exists, so each write
-  invalidates the cache fga-sync answers from.
+  invalidates the cache fga-sync answers from. With `FGA_SYNC_RETIRED=true`,
+  set once fga-sync answers no access checks and writes no tuples,
+  `CACHE_BACKEND=valkey` is accepted instead and the KV bucket is not needed.
 - A message that exhausts its deliveries is logged as `legacy access mutation
   exhausted max deliveries` by the replica of either service that receives
   the max-delivery advisory, in fga-sync's queue group `lfx.fga-sync.queue`.

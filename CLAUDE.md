@@ -170,7 +170,7 @@ NATS_INDEXING_SUBJECT=lfx.index.>
 PORT=8080
 LOG_LEVEL=info
 JANITOR_ENABLED=true
-CACHE_BACKEND=none              # FGA check cache: natskv, valkey or none; LEGACY_ACCESS_MUTATION_ENABLED=true needs natskv with CACHE_BUCKET=fga-sync-cache
+CACHE_BACKEND=none              # FGA check cache: natskv, valkey or none; LEGACY_ACCESS_MUTATION_ENABLED=true needs natskv with CACHE_BUCKET=fga-sync-cache, or valkey with FGA_SYNC_RETIRED=true
 ```
 
 ## Development Guidelines

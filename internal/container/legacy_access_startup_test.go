@@ -51,6 +51,7 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 		noStoreID   bool
 		noModelID   bool
 		noSharedKV  bool   // skip creating the fga-sync-cache bucket
+		retired     bool   // FGA_SYNC_RETIRED
 		modelID     string // overrides testModelID
 		consumeErr  bool
 		advisoryErr bool
@@ -70,6 +71,14 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 		{name: "on without the fga-sync-cache bucket", enabled: true, noSharedKV: true, backend: config.CacheBackendNATSKV, lockTTL: time.Minute,
 			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires the KV bucket fga-sync-cache"},
 		{name: "on with cache none", enabled: true, backend: config.CacheBackendNone, lockTTL: time.Minute,
+			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BACKEND natskv"},
+		{name: "on with the valkey cache", enabled: true, backend: config.CacheBackendValkey, lockTTL: time.Minute,
+			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BACKEND natskv"},
+		{name: "on with the valkey cache and fga-sync retired", enabled: true, retired: true, backend: config.CacheBackendValkey,
+			noSharedKV: true, lockTTL: time.Minute},
+		{name: "on with the valkey cache, fga-sync retired, without the lock bucket", enabled: true, retired: true,
+			backend: config.CacheBackendValkey, noSharedKV: true, wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires the FGA lock bucket"},
+		{name: "on with cache none and fga-sync retired", enabled: true, retired: true, backend: config.CacheBackendNone, lockTTL: time.Minute,
 			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BACKEND natskv"},
 		{name: "on with another cache bucket", enabled: true, backend: config.CacheBackendNATSKV, cacheBucket: "indexer-cache", lockTTL: time.Minute,
 			wantError: "LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BUCKET fga-sync-cache"},
@@ -119,6 +128,9 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 				Backend: tt.backend, Bucket: cacheBucket, TTL: time.Hour,
 				Timeout: 50 * time.Millisecond, RetryInterval: time.Second,
 			}
+			if tt.backend == config.CacheBackendValkey {
+				cacheConfig.ValkeyAddr = "127.0.0.1:1"
+			}
 			messaging := mocks.NewMockMessagingRepository()
 			if tt.consumeErr {
 				messaging.LegacyAccessError = errors.New("nats: stream not found")
@@ -132,6 +144,7 @@ func TestLegacyAccessMutationStartup(t *testing.T) {
 					NATS:                 config.NATSConfig{IndexerIndexSubject: constants.AllIndexerIndexSubjects},
 					Cache:                cacheConfig,
 					LegacyAccessMutation: config.LegacyAccessMutationConfig{Enabled: tt.enabled},
+					FGASyncRetired:       tt.retired,
 				},
 				MessagingRepository: messaging,
 				NATSConnection:      nc,
