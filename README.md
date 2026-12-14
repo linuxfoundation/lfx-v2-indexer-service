@@ -33,7 +33,7 @@ The LFX V2 Indexer Service is responsible for:
 
 ### Prerequisites
 
-- **Go 1.26.11** for builds (pin in `.go-version`; Make targets select it
+- **Go 1.26.12** for builds (pin in `.go-version`; Make targets select it
   automatically even if your installed Go bootstrap is newer)
 - **NATS Server** (message streaming)
 - **OpenSearch/Elasticsearch** (document indexing)
@@ -401,7 +401,7 @@ ACCESS_CHECK_ENABLED=false
 # Consume lfx-v2-fga-sync's fga-sync-events stream through its durable consumer (off by default; requires OPENFGA_API_URL, OPENFGA_STORE_ID, OPENFGA_AUTH_MODEL_ID, OPENFGA_LOCK_BUCKET with a TTL of at least 60s, CACHE_BACKEND natskv and CACHE_BUCKET fga-sync-cache, and that KV bucket must exist; or CACHE_BACKEND valkey with FGA_SYNC_RETIRED=true)
 LEGACY_ACCESS_MUTATION_ENABLED=false
 
-# Set only once lfx-v2-fga-sync answers no access checks and writes no tuples here; lets the two settings above use CACHE_BACKEND valkey (fga-sync invalidates only its NATS KV bucket)
+# Set only once lfx-v2-fga-sync answers no access checks and writes no tuples here; lets the two settings above use CACHE_BACKEND valkey (fga-sync invalidates only its NATS KV bucket). After switching a running deployment from natskv to valkey, delete the Valkey "inv" key once no old replica is left
 FGA_SYNC_RETIRED=false
 
 # FGA check cache (off by default; run.sh sets natskv, so set it yourself with make run)

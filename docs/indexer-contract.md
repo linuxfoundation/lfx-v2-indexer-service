@@ -653,6 +653,10 @@ Producers do not change.
   invalidates the cache fga-sync answers from. With `FGA_SYNC_RETIRED=true`,
   set once fga-sync answers no access checks and writes no tuples,
   `CACHE_BACKEND=valkey` is accepted instead and the KV bucket is not needed.
+  Switching a running deployment from `natskv` to `valkey` leaves old replicas
+  invalidating only NATS KV until the rollout ends; once no old replica is
+  left, delete the `inv` key in Valkey once, which starts a new generation so
+  no answer cached during the rollout is served again.
 - A message that exhausts its deliveries is logged as `legacy access mutation
   exhausted max deliveries` by the replica of either service that receives
   the max-delivery advisory, in fga-sync's queue group `lfx.fga-sync.queue`.

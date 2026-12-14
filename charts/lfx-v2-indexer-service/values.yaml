@@ -467,6 +467,11 @@ legacyAccessMutation:
 # cache.backend valkey. fga-sync invalidates only its NATS KV bucket, so setting
 # this while fga-sync still runs either path leaves revoked grants answered as
 # allowed until the cache TTL.
+# Switching cache.backend from natskv to valkey while accessCheck or
+# legacyAccessMutation is on rolls old and new replicas side by side, and an
+# old replica's write invalidates only NATS KV. Once no old replica is left,
+# delete the "inv" key in Valkey once: that starts a new generation, so no
+# answer cached during the rollout is served again.
 fgaSyncRetired: false
 
 # networkPolicy restricts the indexer pods' egress to the ports below (and DNS)
