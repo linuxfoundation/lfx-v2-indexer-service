@@ -66,13 +66,13 @@ behavior. To add a type, follow
 
 ## History authorization
 
-Every message must carry history authorization metadata. Set
-`HistoryCheckObject` and `HistoryCheckRelation` in `IndexingConfig` (for
-example `vote:<uid>` and `auditor`). History records keep them as
-`history_check_object` and `history_check_relation`; the current-resource
-document also gets the derived `history_check_query`. query-service checks
-every history event against them, using current grants, on
-`GET /query/resources/history`; see its
+Every audited (version 2) message, including deletes, must carry history
+authorization metadata. Set `HistoryCheckObject` and `HistoryCheckRelation` in
+`IndexingConfig` (for example `vote:<uid>` and `auditor`). History records keep
+them as `history_check_object` and `history_check_relation`; the
+current-resource document also gets the derived `history_check_query`.
+query-service checks every history event against them, using current grants,
+on `GET /query/resources/history`; see its
 [history query contract](https://github.com/linuxfoundation/lfx-v2-query-service/blob/0acaf4b7/docs/audit-history-query.md).
 That check does not special-case deleted resources, so a separate history-read
 policy must still govern deleted resources and former, private or
@@ -117,7 +117,7 @@ the audit envelope. Source read at each repository's `main` on 2026-12-09.
 | campaign (`54cff194`) | `internal/infrastructure/postgres/reindex_repo.go:88` |
 | committee (`4234f062`) | `cmd/committee-cli/commands/sync/reindex_settings.go:145` |
 | project (`47836ce`) | `cmd/project-cli/commands/sync/reindex_projects_runner.go:258-261` |
-| meeting (`2a8dea3`) | `scripts/reindex_meetings/main.go:4-5` |
-| mailing-list (`7c04bc1`) | `scripts/reindex_mailing_lists/main.go:4-5` |
-| voting (`ff3b448`) | `scripts/reindex-vote-responses/reindex.go:117` |
+| meeting (`2a8dea3`) | `scripts/reindex_meetings/main.go` re-puts KV entries; the consumer sets the action at `cmd/meeting-api/eventing/meeting_event_handler.go:664-667` |
+| mailing-list (`7c04bc1`) | `scripts/reindex_mailing_lists/main.go` re-puts KV entries; the consumer sets the action at `internal/domain/port/mapping_store.go:44-48` |
+| voting (`ff3b448`) | `scripts/reindex-vote-responses/reindex.go` re-puts KV entries; the consumer sets the action at `internal/service/eventsync/resource.go:104-108` |
 | member (`159786d`) | `internal/service/backfill_runner.go:402` |
