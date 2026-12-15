@@ -53,6 +53,11 @@ type AppConfig struct {
 	AccessCheck AccessCheckConfig `json:"access_check"`
 	// LegacyAccessMutation is read from LEGACY_ACCESS_MUTATION_ENABLED.
 	LegacyAccessMutation LegacyAccessMutationConfig `json:"legacy_access_mutation"`
+	// FGASyncRetired is read from FGA_SYNC_RETIRED. Set it only once
+	// lfx-v2-fga-sync answers no access checks and writes no tuples in this
+	// environment: fga-sync invalidates only its NATS KV bucket, so until then
+	// the indexer must not cache in Valkey.
+	FGASyncRetired bool `json:"fga_sync_retired"`
 }
 
 // LegacyAccessMutationConfig controls whether this replica consumes the
@@ -257,6 +262,7 @@ func LoadConfig() (*AppConfig, error) {
 		LegacyAccessMutation: LegacyAccessMutationConfig{
 			Enabled: getEnvBoolWithLogging("LEGACY_ACCESS_MUTATION_ENABLED", false, envVarsUsed, defaultsUsed, logger),
 		},
+		FGASyncRetired: getEnvBoolWithLogging("FGA_SYNC_RETIRED", false, envVarsUsed, defaultsUsed, logger),
 	}
 
 	// AckWait must exceed the worst-case time a message can spend in flight:

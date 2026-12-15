@@ -36,6 +36,7 @@ func TestAccessCheckStartup(t *testing.T) {
 		noStoreID bool
 		noModelID bool
 		valkey    bool
+		retired   bool // FGA_SYNC_RETIRED
 		wantError string
 		wantSubs  []string
 	}{
@@ -47,6 +48,8 @@ func TestAccessCheckStartup(t *testing.T) {
 		{name: "on without OPENFGA_AUTH_MODEL_ID fails startup", enabled: true, apiURL: "http://127.0.0.1:1", noModelID: true, wantError: "ACCESS_CHECK_ENABLED requires OPENFGA_AUTH_MODEL_ID"},
 		{name: "off without OPENFGA_AUTH_MODEL_ID", apiURL: "http://127.0.0.1:1", noModelID: true},
 		{name: "on with the valkey cache fails startup", enabled: true, apiURL: "http://127.0.0.1:1", valkey: true, wantError: "ACCESS_CHECK_ENABLED requires CACHE_BACKEND natskv or none"},
+		{name: "on with the valkey cache and fga-sync retired", enabled: true, apiURL: "http://127.0.0.1:1", valkey: true, retired: true,
+			wantSubs: []string{constants.AccessCheckSubject, constants.ReadTuplesSubject}},
 		{name: "off with the valkey cache", apiURL: "http://127.0.0.1:1", valkey: true},
 		{name: "on", enabled: true, apiURL: "http://127.0.0.1:1", wantSubs: []string{constants.AccessCheckSubject, constants.ReadTuplesSubject}},
 	}
@@ -71,8 +74,9 @@ func TestAccessCheckStartup(t *testing.T) {
 			c := &Container{
 				Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 				Config: &config.AppConfig{
-					NATS:        config.NATSConfig{IndexerIndexSubject: constants.AllIndexerIndexSubjects},
-					AccessCheck: config.AccessCheckConfig{Enabled: tt.enabled},
+					NATS:           config.NATSConfig{IndexerIndexSubject: constants.AllIndexerIndexSubjects},
+					AccessCheck:    config.AccessCheckConfig{Enabled: tt.enabled},
+					FGASyncRetired: tt.retired,
 				},
 				MessagingRepository: messaging,
 			}

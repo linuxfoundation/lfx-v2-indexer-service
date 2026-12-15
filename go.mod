@@ -5,7 +5,7 @@ module github.com/linuxfoundation/lfx-v2-indexer-service
 
 go 1.26.3
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/auth0/go-jwt-middleware/v2 v2.3.1
@@ -56,8 +56,8 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.uber.org/atomic v1.7.0 // indirect
 	go.uber.org/multierr v1.9.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

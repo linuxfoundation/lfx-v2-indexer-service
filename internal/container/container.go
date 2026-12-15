@@ -480,8 +480,9 @@ func (c *Container) initializeAccessCheck() error {
 	}
 	// fga-sync invalidates only the NATS KV cache, so a Valkey cache would keep
 	// serving answers its tuple writes have revoked.
-	if c.FGACache != nil && c.FGACache.Backend == config.CacheBackendValkey {
-		return fmt.Errorf("ACCESS_CHECK_ENABLED requires CACHE_BACKEND natskv or none while lfx-v2-fga-sync writes tuples")
+	if c.FGACache != nil && c.FGACache.Backend == config.CacheBackendValkey && !c.Config.FGASyncRetired {
+		return fmt.Errorf("ACCESS_CHECK_ENABLED requires CACHE_BACKEND natskv or none while lfx-v2-fga-sync writes tuples; " +
+			"set FGA_SYNC_RETIRED=true once it does not")
 	}
 	checker, err := c.fgaWriter.Checker()
 	if err != nil {
@@ -529,13 +530,19 @@ func (c *Container) initializeLegacyAccessMutation() error {
 		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires OPENFGA_AUTH_MODEL_ID")
 	}
 	// fga-sync answers access checks from its NATS KV bucket until it is
-	// retired, so writes must invalidate that bucket and no other.
-	if c.checkCache() == nil || c.FGACache.Backend != config.CacheBackendNATSKV {
-		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BACKEND natskv with a usable cache; " +
-			"a natskv cache with an invalid setting is turned off with an earlier warning")
-	}
-	if c.Config.Cache.Bucket != constants.SharedFGACacheBucket {
-		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BUCKET %s", constants.SharedFGACacheBucket)
+	// retired, so writes must invalidate that bucket and no other. Once it is
+	// retired, the indexer's Valkey cache is the only one answering checks.
+	valkeyAfterFGASync := c.Config.FGASyncRetired && c.checkCache() != nil &&
+		c.FGACache.Backend == config.CacheBackendValkey
+	if !valkeyAfterFGASync {
+		if c.checkCache() == nil || c.FGACache.Backend != config.CacheBackendNATSKV {
+			return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BACKEND natskv with a usable cache, " +
+				"or valkey with FGA_SYNC_RETIRED=true; " +
+				"a natskv cache with an invalid setting is turned off with an earlier warning")
+		}
+		if c.Config.Cache.Bucket != constants.SharedFGACacheBucket {
+			return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires CACHE_BUCKET %s", constants.SharedFGACacheBucket)
+		}
 	}
 	// Both buckets bind lazily on first use; check them now. The lease bucket
 	// gets the rule each write applies. A missing cache bucket would fail
@@ -549,8 +556,10 @@ func (c *Container) initializeLegacyAccessMutation() error {
 	if err := fga.CheckLeaseBucket(ctx, js, fga.ConfigFromEnv().LockBucket); err != nil {
 		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the FGA lock bucket: %w", err)
 	}
-	if _, err := js.KeyValue(ctx, constants.SharedFGACacheBucket); err != nil {
-		return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the KV bucket %s: %w", constants.SharedFGACacheBucket, err)
+	if !valkeyAfterFGASync {
+		if _, err := js.KeyValue(ctx, constants.SharedFGACacheBucket); err != nil {
+			return fmt.Errorf("LEGACY_ACCESS_MUTATION_ENABLED requires the KV bucket %s: %w", constants.SharedFGACacheBucket, err)
+		}
 	}
 	c.LegacyAccessHandler = application.NewLegacyAccessHandler(c.FGAWriter, c.checkCache(), c.Logger)
 	c.LegacyAccessAdvisoryHandler = application.NewLegacyAccessAdvisoryHandler(c.MessagingRepository, c.Logger)

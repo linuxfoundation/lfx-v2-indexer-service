@@ -457,8 +457,8 @@ openfga:
 # lfx.access_check.read_tuples in fga-sync's queue group, so each request goes
 # to one replica of either service. Enabling it requires openfga.apiUrl, store
 # and model IDs from fga-operator (deployment.labels openfga-store) or
-# openfga.storeId and openfga.authModelId, and cache.backend natskv or none:
-# the indexer fails to start without them.
+# openfga.storeId and openfga.authModelId, and cache.backend natskv or none
+# (or valkey with fgaSyncRetired): the indexer fails to start without them.
 accessCheck:
   enabled: false
 
@@ -470,9 +470,26 @@ accessCheck:
 # bucket (openfga.lockBucket) with a ttl of at least 60s, and cache.backend
 # natskv with cache.bucket fga-sync-cache, an existing bucket, so a write
 # invalidates the cache fga-sync answers from: the indexer fails to start
-# without them. Run the lock bucket at 3 replicas wherever this is on.
+# without them. With fgaSyncRetired, cache.backend valkey is accepted instead.
+# Run the lock bucket at 3 replicas wherever this is on.
 legacyAccessMutation:
   enabled: false
+
+# fgaSyncRetired tells the indexer that lfx-v2-fga-sync answers no access
+# checks and writes no tuples in this environment (its accessCheck and
+# accessMutation are both off), so accessCheck and legacyAccessMutation may use
+# cache.backend valkey. fga-sync invalidates only its NATS KV bucket, so setting
+# this while fga-sync still runs either path leaves revoked grants answered as
+# allowed until the cache TTL.
+# Switching cache.backend from natskv to valkey while accessCheck or
+# legacyAccessMutation is on rolls old and new replicas side by side, and an
+# old replica's write invalidates only NATS KV. Once no old replica is left,
+# delete the "inv" key in Valkey once: that starts a new generation, so no
+# answer cached during the rollout is served again.
+# To roll back, set this to false and return cache.backend to natskv on
+# fga-sync-cache before turning fga-sync back on; once no Valkey replica is
+# left, write the "inv" key in that bucket once.
+fgaSyncRetired: false
 
 # networkPolicy restricts the indexer pods' egress to the ports below (and DNS)
 networkPolicy:
