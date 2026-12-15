@@ -129,6 +129,15 @@ spec:
               value: {{ .Values.opensearch.batchMaxSize | quote }}
             - name: OPENSEARCH_BATCH_MAX_WAIT
               value: {{ .Values.opensearch.batchMaxWait }}
+            {{- include "lfx-v2-indexer-service.validateOpenSearchAuth" . }}
+            {{- if .Values.opensearch.awsSigV4.enabled }}
+            - name: OPENSEARCH_AWS_SIGV4
+              value: "true"
+            {{- with .Values.opensearch.awsSigV4.region }}
+            - name: OPENSEARCH_AWS_REGION
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.opensearch.auth.enabled }}
             {{- $secretName := required "opensearch.auth.existingSecret is required when opensearch.auth.enabled is true" .Values.opensearch.auth.existingSecret }}
             - name: OPENSEARCH_USERNAME
