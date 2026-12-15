@@ -546,3 +546,30 @@ func TestChart_IndexingSubjectOnly(t *testing.T) {
 		})
 	}
 }
+
+// TestServiceAccountChart renders the Deployment's service account. Only the
+// Deployment uses it: the hook Jobs run before regular resources exist.
+func TestServiceAccountChart(t *testing.T) {
+	const role = "arn:aws:iam::123456789012:role/lfx-v2-indexer-service"
+	for _, tt := range []struct {
+		name      string
+		flags     []string
+		wantSA    bool
+		wantName  string
+		wantAnnot bool
+	}{
+		{"default creates it", nil, true, "lfx-v2-indexer-service", false},
+		{"irsa annotation", []string{"--set-string", `serviceAccount.annotations.eks\.amazonaws\.com/role-arn=` + role}, true, "lfx-v2-indexer-service", true},
+		{"custom name", []string{"--set", "serviceAccount.name=fixture-sa"}, true, "fixture-sa", false},
+		{"create disabled", []string{"--set", "serviceAccount.create=false"}, false, "default", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			output, err := renderIndexerChartArgs(t, tt.flags...)
+			require.NoError(t, err, "%s", output)
+			require.Equal(t, tt.wantSA, strings.Contains(output, "kind: ServiceAccount\n"))
+			require.Equal(t, 1, strings.Count(output, "serviceAccountName:"), "only the Deployment sets a service account")
+			require.Contains(t, output, "serviceAccountName: "+tt.wantName+"\n")
+			require.Equal(t, tt.wantAnnot, strings.Contains(output, "eks.amazonaws.com/role-arn: "+role))
+		})
+	}
+}
