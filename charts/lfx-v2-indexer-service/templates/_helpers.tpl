@@ -87,7 +87,7 @@ if [ -z "${OS_REGION}" ] || [ -z "${AWS_ROLE_ARN:-}" ] || [ -z "${AWS_WEB_IDENTI
   echo 'OpenSearch SigV4 needs AWS_ROLE_ARN, AWS_WEB_IDENTITY_TOKEN_FILE and a region: check the service account IRSA annotation'
   exit 1
 fi
-STS_RESPONSE=$(curl -sS --fail --connect-timeout 5 --max-time 30 "https://sts.${OS_REGION}.amazonaws.com/" \
+STS_RESPONSE=$(curl -sS --fail --connect-timeout 5 --max-time 10 "https://sts.${OS_REGION}.amazonaws.com/" \
   --data-urlencode 'Action=AssumeRoleWithWebIdentity' \
   --data-urlencode 'Version=2011-06-15' \
   --data-urlencode "RoleArn=${AWS_ROLE_ARN}" \
@@ -110,4 +110,17 @@ oscurl() { curl -u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" "$@"; }
 {{- else }}
 oscurl() { curl "$@"; }
 {{- end }}
+{{- end -}}
+
+{{/*
+The setup Jobs' activeDeadlineSeconds. With SigV4 it covers the STS exchange
+in the oscurl preamble (up to 10s) with 15s added, staying under Helm's 300s
+default hook wait for the default 260s.
+*/}}
+{{- define "lfx-v2-indexer-service.jobActiveDeadlineSeconds" -}}
+{{- if .root.Values.opensearch.awsSigV4.enabled -}}
+{{- add .job.activeDeadlineSeconds 15 -}}
+{{- else -}}
+{{- .job.activeDeadlineSeconds -}}
+{{- end -}}
 {{- end -}}

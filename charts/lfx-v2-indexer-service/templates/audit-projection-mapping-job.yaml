@@ -15,7 +15,7 @@ spec:
   ttlSecondsAfterFinished: {{ $job.ttlSecondsAfterFinished }}
   backoffLimit: {{ $job.backoffLimit }}
   {{- if $job.activeDeadlineSeconds }}
-  activeDeadlineSeconds: {{ $job.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ include "lfx-v2-indexer-service.jobActiveDeadlineSeconds" (dict "root" . "job" $job) }}
   {{- end }}
   template:
     spec:

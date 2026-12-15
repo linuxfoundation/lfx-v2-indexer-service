@@ -79,11 +79,24 @@ func (s *Signer) SignRequest(r *http.Request) error {
 	return s.signer.SignHTTP(ctx, creds, r, payloadHash, service, s.region, time.Now())
 }
 
-// hashRequestBody returns the hex SHA-256 of r's body, restoring the body so
-// it can still be sent.
+// hashRequestBody returns the hex SHA-256 of r's body. It reads a fresh copy
+// from GetBody when there is one: opensearch-go v2 signs a retry before it
+// restores the body from GetBody, so r.Body is already consumed then. Without
+// GetBody it reads r.Body and restores it so it can still be sent.
 func hashRequestBody(r *http.Request) (string, error) {
 	var body []byte
-	if r.Body != nil {
+	if r.GetBody != nil {
+		rc, err := r.GetBody()
+		if err != nil {
+			return "", fmt.Errorf("failed to get OpenSearch request body for signing: %w", err)
+		}
+		if rc != nil && rc != http.NoBody {
+			defer func() { _ = rc.Close() }()
+			if body, err = io.ReadAll(rc); err != nil {
+				return "", fmt.Errorf("failed to read OpenSearch request body for signing: %w", err)
+			}
+		}
+	} else if r.Body != nil && r.Body != http.NoBody {
 		var err error
 		body, err = io.ReadAll(r.Body)
 		if err != nil {

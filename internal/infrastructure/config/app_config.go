@@ -565,7 +565,7 @@ func (c *AppConfig) validateOpenSearch() error {
 		return fmt.Errorf("OpenSearch batch max wait must be positive, got: %v", c.OpenSearch.BatchMaxWait)
 	}
 
-	if c.OpenSearch.AWSSigV4 && c.OpenSearch.Username != "" {
+	if c.OpenSearch.AWSSigV4 && (c.OpenSearch.Username != "" || c.OpenSearch.Password != "") {
 		return fmt.Errorf("OpenSearch AWS SigV4 signing and basic authentication are mutually exclusive")
 	}
 

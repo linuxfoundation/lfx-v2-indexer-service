@@ -122,8 +122,10 @@ opensearch:
   # the service account's IRSA role (AWS SigV4), for Amazon OpenSearch Service
   # domains with fine-grained access control. Mutually exclusive with
   # auth.enabled. Requires serviceAccount.annotations to carry the IRSA role,
-  # and the service account to exist before the pre-install/pre-upgrade hook
-  # Jobs run (true on upgrades; a first install needs it created first).
+  # and the annotated service account to exist before the pre-install/
+  # pre-upgrade hook Jobs run, because hooks run before regular resources are
+  # created or updated. So add the annotation in one release and enable
+  # awsSigV4 in a later one; a first install needs the account created first.
   awsSigV4:
     enabled: false
     # region overrides AWS_REGION, which the IRSA webhook sets on the pods
@@ -177,6 +179,8 @@ opensearch:
     # Raising the retry-loop attempt count or any --max-time value requires
     # raising both this value and the deployment's Helm --timeout together,
     # or set this back to null to opt out of a Job-level deadline entirely.
+    # With opensearch.awsSigV4.enabled the Jobs first exchange the IRSA token
+    # with STS (--max-time 10), and the rendered deadline is this value + 15s.
     activeDeadlineSeconds: 260
     # restartPolicy is the pod restart policy (OnFailure or Never)
     restartPolicy: OnFailure

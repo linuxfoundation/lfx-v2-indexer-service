@@ -592,6 +592,7 @@ func TestOpenSearchAWSSigV4Chart(t *testing.T) {
 		require.NotContains(t, output, "--aws-sigv4")
 		require.Equal(t, 1, strings.Count(output, "serviceAccountName:"), "only the Deployment sets a service account")
 		require.Equal(t, 4, strings.Count(output, `oscurl() { curl "$@"; }`))
+		require.Equal(t, 4, strings.Count(output, "activeDeadlineSeconds: 260\n"))
 	})
 
 	t.Run("enabled", func(t *testing.T) {
@@ -603,6 +604,7 @@ func TestOpenSearchAWSSigV4Chart(t *testing.T) {
 		require.Equal(t, 4, strings.Count(output, "Action=AssumeRoleWithWebIdentity"))
 		require.Equal(t, 4, strings.Count(output, `--aws-sigv4 "aws:amz:${OS_REGION}:es"`))
 		require.NotContains(t, output, "OPENSEARCH_USERNAME")
+		require.Equal(t, 4, strings.Count(output, "activeDeadlineSeconds: 275\n"), "the deadline covers the STS exchange")
 	})
 
 	t.Run("excludes basic auth", func(t *testing.T) {

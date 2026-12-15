@@ -4,6 +4,7 @@
 package config
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -479,6 +480,7 @@ func TestLoadConfig_OpenSearchAWSSigV4(t *testing.T) {
 	// typo in the deployment values fails startup instead of leaving requests
 	// unsigned.
 	t.Run("unset", func(t *testing.T) {
+		unsetEnv(t, "OPENSEARCH_AWS_SIGV4")
 		cfg, err := LoadConfig()
 		require.NoError(t, err)
 		assert.False(t, cfg.OpenSearch.AWSSigV4)
@@ -510,9 +512,28 @@ func TestValidateOpenSearch_AWSSigV4ExcludesBasicAuth(t *testing.T) {
 	cfg.OpenSearch.AWSSigV4 = true
 	require.NoError(t, cfg.validateOpenSearch())
 
-	cfg.OpenSearch.Username = "user"
-	cfg.OpenSearch.Password = "pass"
-	err := cfg.validateOpenSearch()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "mutually exclusive")
+	for name, creds := range map[string][2]string{"both": {"user", "pass"}, "username only": {"user", ""}, "password only": {"", "pass"}} {
+		t.Run(name, func(t *testing.T) {
+			cfg := baseValidConfig()
+			cfg.OpenSearch.AWSSigV4 = true
+			cfg.OpenSearch.Username, cfg.OpenSearch.Password = creds[0], creds[1]
+			err := cfg.validateOpenSearch()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "mutually exclusive")
+		})
+	}
+}
+
+// unsetEnv removes key for the test and restores its previous value or absence.
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	previous, set := os.LookupEnv(key)
+	require.NoError(t, os.Unsetenv(key))
+	t.Cleanup(func() {
+		if set {
+			_ = os.Setenv(key, previous)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
 }
