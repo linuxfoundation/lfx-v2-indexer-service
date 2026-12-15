@@ -21,6 +21,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: {{ $job.restartPolicy }}
+      {{- include "lfx-v2-indexer-service.jobServiceAccount" . | nindent 6 }}
       containers:
         - name: create-history-index
           image: {{ $job.image.repository }}:{{ $job.image.tag }}
@@ -50,10 +51,11 @@ spec:
             - -c
             - |
               set -eu
+              {{- include "lfx-v2-indexer-service.oscurl" . | nindent 14 }}
               echo '{{ include "lfx-v2-indexer-service.privateIndexBody" (dict "mapping" (.Files.Get "files/opensearch-resource-history-v1.json") "job" $job) | b64enc }}' | base64 -d > /tmp/history-index.json
               URL="{{ .Values.opensearch.url | trimSuffix "/" }}/resource-history-v1"
               for i in $(seq 1 15); do
-                CODE=$(curl -s --connect-timeout 5 --max-time 5 -o /dev/null -w '%{http_code}' {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}--head "${URL}") || CODE=000
+                CODE=$(oscurl -s --connect-timeout 5 --max-time 5 -o /dev/null -w '%{http_code}' --head "${URL}") || CODE=000
                 if [ "${CODE}" = '200' ]; then
                   echo 'History index exists; verify its mapping and permissions before enabling writes'
                   exit 0
@@ -67,10 +69,10 @@ spec:
                 echo "History index availability check failed (HTTP ${CODE})"
                 exit 1
               fi
-              if curl -sf --connect-timeout 5 --max-time 30 {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}-X PUT "${URL}" -H 'Content-Type: application/json' --data-binary @/tmp/history-index.json > /dev/null; then
+              if oscurl -sf --connect-timeout 5 --max-time 30 -X PUT "${URL}" -H 'Content-Type: application/json' --data-binary @/tmp/history-index.json > /dev/null; then
                 echo 'Created resource-history-v1 (no time-based expiry)'
               else
-                CODE=$(curl -s --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}--head "${URL}") || CODE=000
+                CODE=$(oscurl -s --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' --head "${URL}") || CODE=000
                 if [ "${CODE}" != '200' ]; then
                   echo "History index creation failed (HTTP ${CODE})"
                   exit 1

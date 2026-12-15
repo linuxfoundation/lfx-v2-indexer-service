@@ -473,3 +473,46 @@ func TestLoadConfig_JWTActorAudiences(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfig_OpenSearchAWSSigV4(t *testing.T) {
+	// Unset leaves signing off; any set value must parse as a boolean, so a
+	// typo in the deployment values fails startup instead of leaving requests
+	// unsigned.
+	t.Run("unset", func(t *testing.T) {
+		cfg, err := LoadConfig()
+		require.NoError(t, err)
+		assert.False(t, cfg.OpenSearch.AWSSigV4)
+	})
+
+	for value, want := range map[string]bool{"true": true, "1": true, "false": false, " TRUE ": true} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("OPENSEARCH_AWS_SIGV4", value)
+			t.Setenv("OPENSEARCH_AWS_REGION", "us-west-2")
+			cfg, err := LoadConfig()
+			require.NoError(t, err)
+			assert.Equal(t, want, cfg.OpenSearch.AWSSigV4)
+			assert.Equal(t, "us-west-2", cfg.OpenSearch.AWSRegion)
+		})
+	}
+
+	for _, value := range []string{"", "ture", "yes"} {
+		t.Run("invalid "+value, func(t *testing.T) {
+			t.Setenv("OPENSEARCH_AWS_SIGV4", value)
+			_, err := LoadConfig()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "OPENSEARCH_AWS_SIGV4")
+		})
+	}
+}
+
+func TestValidateOpenSearch_AWSSigV4ExcludesBasicAuth(t *testing.T) {
+	cfg := baseValidConfig()
+	cfg.OpenSearch.AWSSigV4 = true
+	require.NoError(t, cfg.validateOpenSearch())
+
+	cfg.OpenSearch.Username = "user"
+	cfg.OpenSearch.Password = "pass"
+	err := cfg.validateOpenSearch()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "mutually exclusive")
+}

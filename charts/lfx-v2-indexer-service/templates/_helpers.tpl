@@ -51,3 +51,63 @@ defaults to the chart name, which the IRSA role in lfx-v2-opentofu trusts.
 {{- .Values.serviceAccount.name | default "default" -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Fails when more than one OpenSearch authentication mode is enabled.
+*/}}
+{{- define "lfx-v2-indexer-service.validateOpenSearchAuth" -}}
+{{- if and .Values.opensearch.awsSigV4.enabled .Values.opensearch.auth.enabled -}}
+{{- fail "opensearch.awsSigV4.enabled and opensearch.auth.enabled are mutually exclusive" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod spec lines for the setup Jobs: with SigV4 they run as the chart's service
+account so the IRSA webhook injects the role and web identity token.
+*/}}
+{{- define "lfx-v2-indexer-service.jobServiceAccount" -}}
+{{- if .Values.opensearch.awsSigV4.enabled }}
+serviceAccountName: {{ include "lfx-v2-indexer-service.serviceAccountName" . }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Shell for the setup Jobs that defines oscurl, a curl wrapper carrying the
+configured OpenSearch authentication. With SigV4 it first exchanges the IRSA
+web identity token for temporary credentials (STS AssumeRoleWithWebIdentity
+takes the token itself, so the call is unsigned), keeping the keys in a curl
+config file rather than on the command line.
+*/}}
+{{- define "lfx-v2-indexer-service.oscurl" -}}
+{{- include "lfx-v2-indexer-service.validateOpenSearchAuth" . }}
+{{- if .Values.opensearch.awsSigV4.enabled }}
+OS_REGION="{{ .Values.opensearch.awsSigV4.region }}"
+OS_REGION="${OS_REGION:-${AWS_REGION:-}}"
+if [ -z "${OS_REGION}" ] || [ -z "${AWS_ROLE_ARN:-}" ] || [ -z "${AWS_WEB_IDENTITY_TOKEN_FILE:-}" ]; then
+  echo 'OpenSearch SigV4 needs AWS_ROLE_ARN, AWS_WEB_IDENTITY_TOKEN_FILE and a region: check the service account IRSA annotation'
+  exit 1
+fi
+STS_RESPONSE=$(curl -sS --fail --connect-timeout 5 --max-time 30 "https://sts.${OS_REGION}.amazonaws.com/" \
+  --data-urlencode 'Action=AssumeRoleWithWebIdentity' \
+  --data-urlencode 'Version=2011-06-15' \
+  --data-urlencode "RoleArn=${AWS_ROLE_ARN}" \
+  --data-urlencode 'RoleSessionName=lfx-v2-indexer-setup' \
+  --data-urlencode "WebIdentityToken@${AWS_WEB_IDENTITY_TOKEN_FILE}")
+sts_value() { printf '%s' "${STS_RESPONSE}" | tr -d '\n' | sed -n "s:.*<$1>\([^<]*\)</$1>.*:\1:p"; }
+AWS_KEY_ID=$(sts_value AccessKeyId)
+AWS_SECRET_KEY=$(sts_value SecretAccessKey)
+AWS_SESSION=$(sts_value SessionToken)
+if [ -z "${AWS_KEY_ID}" ] || [ -z "${AWS_SECRET_KEY}" ] || [ -z "${AWS_SESSION}" ]; then
+  echo 'STS AssumeRoleWithWebIdentity returned no credentials'
+  exit 1
+fi
+umask 077
+printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "${AWS_KEY_ID}" "${AWS_SECRET_KEY}" "${AWS_SESSION}" > /tmp/opensearch-auth.conf
+unset STS_RESPONSE AWS_KEY_ID AWS_SECRET_KEY AWS_SESSION
+oscurl() { curl -K /tmp/opensearch-auth.conf --aws-sigv4 "aws:amz:${OS_REGION}:es" "$@"; }
+{{- else if .Values.opensearch.auth.enabled }}
+oscurl() { curl -u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" "$@"; }
+{{- else }}
+oscurl() { curl "$@"; }
+{{- end }}
+{{- end -}}

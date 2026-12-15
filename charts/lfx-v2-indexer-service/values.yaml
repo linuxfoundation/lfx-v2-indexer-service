@@ -118,6 +118,16 @@ opensearch:
   batchMaxSize: 50
   # batchMaxWait is the maximum time to wait before flushing a partial batch
   batchMaxWait: "200ms"
+  # awsSigV4 signs the indexer's and the setup Jobs' OpenSearch requests with
+  # the service account's IRSA role (AWS SigV4), for Amazon OpenSearch Service
+  # domains with fine-grained access control. Mutually exclusive with
+  # auth.enabled. Requires serviceAccount.annotations to carry the IRSA role,
+  # and the service account to exist before the pre-install/pre-upgrade hook
+  # Jobs run (true on upgrades; a first install needs it created first).
+  awsSigV4:
+    enabled: false
+    # region overrides AWS_REGION, which the IRSA webhook sets on the pods
+    region: ""
   # auth configures authentication for OpenSearch
   auth:
     # enabled authenticates all runtime OpenSearch traffic and setup Jobs,

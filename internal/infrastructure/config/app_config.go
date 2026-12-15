@@ -127,6 +127,12 @@ type OpenSearchConfig struct {
 	Password string        `json:"password"` // #nosec G101 - This is a configuration field, not a hardcoded password
 	Index    string        `json:"index"`
 	Timeout  time.Duration `json:"timeout"`
+	// AWSSigV4 signs requests with the AWS credentials from the default chain
+	// (IRSA in EKS), for Amazon OpenSearch Service domains with fine-grained
+	// access control. Mutually exclusive with Username/Password.
+	AWSSigV4 bool `json:"aws_sigv4"`
+	// AWSRegion overrides the region from the default chain when signing.
+	AWSRegion string `json:"aws_region"`
 	// BatchMaxSize and BatchMaxWait bound the BatchIndexer that coalesces
 	// concurrent single-document Index calls into OpenSearch bulk requests.
 	BatchMaxSize int           `json:"batch_max_size"`
@@ -208,6 +214,7 @@ func LoadConfig() (*AppConfig, error) {
 			Timeout:      getEnvDurationWithLogging("OPENSEARCH_TIMEOUT", 30*time.Second, envVarsUsed, defaultsUsed, logger),
 			BatchMaxSize: getEnvIntWithLogging("OPENSEARCH_BATCH_MAX_SIZE", 50, envVarsUsed, defaultsUsed, logger),
 			BatchMaxWait: getEnvDurationWithLogging("OPENSEARCH_BATCH_MAX_WAIT", 200*time.Millisecond, envVarsUsed, defaultsUsed, logger),
+			AWSRegion:    getEnvStringWithLogging("OPENSEARCH_AWS_REGION", "", envVarsUsed, defaultsUsed, logger),
 		},
 		JWT: JWTConfig{
 			Issuer: getEnvStringWithLogging("JWT_ISSUER", "heimdall", envVarsUsed, defaultsUsed, logger),
@@ -307,6 +314,16 @@ func LoadConfig() (*AppConfig, error) {
 	logger.Info("Configuration loading completed",
 		"env_vars_used", len(envVarsUsed),
 		"defaults_used", len(defaultsUsed))
+
+	// Parsed strictly: a typo must not silently leave requests unsigned.
+	if raw, ok := os.LookupEnv("OPENSEARCH_AWS_SIGV4"); ok {
+		awsSigV4, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid OPENSEARCH_AWS_SIGV4 value %q: %w", raw, err)
+		}
+		config.OpenSearch.AWSSigV4 = awsSigV4
+		envVarsUsed["OPENSEARCH_AWS_SIGV4"] = true
+	}
 
 	return config, nil
 }
@@ -546,6 +563,10 @@ func (c *AppConfig) validateOpenSearch() error {
 
 	if c.OpenSearch.BatchMaxWait <= 0 {
 		return fmt.Errorf("OpenSearch batch max wait must be positive, got: %v", c.OpenSearch.BatchMaxWait)
+	}
+
+	if c.OpenSearch.AWSSigV4 && c.OpenSearch.Username != "" {
+		return fmt.Errorf("OpenSearch AWS SigV4 signing and basic authentication are mutually exclusive")
 	}
 
 	return nil
