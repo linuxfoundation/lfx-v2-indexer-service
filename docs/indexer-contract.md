@@ -633,8 +633,9 @@ consumer, `fga-sync-access-mutation-consumer`, with fga-sync's settings: one
 message in flight, at most 7 deliveries, and redelivery after 2m, 2m, 5m,
 10m, 15m and 30m. While both services consume it, each message goes to one
 replica of either; fga-sync stops with its `ACCESS_MUTATION_ENABLED=false`,
-and is turned back on before the indexer's flag is turned off to roll back.
-Producers do not change.
+and is turned back on before the indexer's flag is turned off to roll back
+(with `CACHE_BACKEND=valkey`, the indexer's cache goes back first; see
+below). Producers do not change.
 
 - The body is fga-sync's generic message, applied with the write semantics
   above. A body whose `operation` differs from its subject is terminated.
@@ -656,7 +657,12 @@ Producers do not change.
   Switching a running deployment from `natskv` to `valkey` leaves old replicas
   invalidating only NATS KV until the rollout ends; once no old replica is
   left, delete the `inv` key in Valkey once, which starts a new generation so
-  no answer cached during the rollout is served again.
+  no answer cached during the rollout is served again. To roll back, first
+  set `FGA_SYNC_RETIRED=false` and return the indexer to
+  `CACHE_BACKEND=natskv` with `CACHE_BUCKET=fga-sync-cache`. Once no Valkey
+  replica is left, write the `inv` key in that bucket once, because writes
+  during the Valkey period did not invalidate NATS KV. Only then turn
+  fga-sync back on.
 - A message that exhausts its deliveries is logged as `legacy access mutation
   exhausted max deliveries` by the replica of either service that receives
   the max-delivery advisory, in fga-sync's queue group `lfx.fga-sync.queue`.

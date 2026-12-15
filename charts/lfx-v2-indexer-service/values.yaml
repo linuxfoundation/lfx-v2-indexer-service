@@ -472,6 +472,9 @@ legacyAccessMutation:
 # old replica's write invalidates only NATS KV. Once no old replica is left,
 # delete the "inv" key in Valkey once: that starts a new generation, so no
 # answer cached during the rollout is served again.
+# To roll back, set this to false and return cache.backend to natskv on
+# fga-sync-cache before turning fga-sync back on; once no Valkey replica is
+# left, write the "inv" key in that bucket once.
 fgaSyncRetired: false
 
 # networkPolicy restricts the indexer pods' egress to the ports below (and DNS)
