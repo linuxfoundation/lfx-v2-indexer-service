@@ -100,14 +100,14 @@ func TestFGAApplier_ScopedInvalidation(t *testing.T) {
 	}
 }
 
+// Only the legacy stream can switch to scoped invalidation: the delivery
+// handler has no switch, so request/reply writes always invalidate globally.
 func TestDeliveryAndLegacyHandlers_ScopedInvalidationIsOffByDefault(t *testing.T) {
 	d := NewDeliveryHandler(&fakeIndex{}, &fakeFGAWriter{}, nil, time.Second, discardLogger())
 	l := NewLegacyAccessHandler(&fakeFGAWriter{}, nil, discardLogger())
 	assert.False(t, d.fga.scoped)
 	assert.False(t, l.fga.scoped)
 
-	d.EnableScopedInvalidation()
 	l.EnableScopedInvalidation()
-	assert.True(t, d.fga.scoped)
 	assert.True(t, l.fga.scoped)
 }

@@ -103,14 +103,23 @@ func (c *Cache) EnableScopedInvalidation(ctx context.Context, reader Authorizati
 }
 
 // announceModel records the pinned model in inv.model, retrying a failed
-// attempt but not errOutdatedModel. When that flushed the cache it schedules
-// one more flush. Each attempt has its own deadline so an unreachable bucket
-// cannot hold up startup.
+// attempt but not errOutdatedModel. When any attempt flushed the cache it
+// schedules one more flush, even if a later attempt or the whole announcement
+// failed: an attempt can flush and then fail to write a marker that still
+// lands, leaving the next attempt nothing to flush. Each attempt has its own
+// deadline so an unreachable bucket cannot hold up startup.
 func (c *Cache) announceModel(ctx context.Context) error {
 	modelID := c.scoped.modelID
 	if modelID == "" {
 		return nil
 	}
+	anyFlushed := false
+	defer func() {
+		if anyFlushed {
+			delay, retryDelay := modelFollowUpDelay, modelAnnounceRetryDelay
+			c.workers.Go(func() { c.followUpFlush(delay, retryDelay) })
+		}
+	}()
 	var err error
 	for attempt := range modelAnnounceAttempts {
 		if attempt > 0 {
@@ -124,11 +133,8 @@ func (c *Cache) announceModel(ctx context.Context) error {
 		var flushed bool
 		flushed, err = c.scoped.announceModel(attemptCtx, modelID)
 		cancel()
+		anyFlushed = anyFlushed || flushed
 		if err == nil {
-			if flushed {
-				delay, retryDelay := modelFollowUpDelay, modelAnnounceRetryDelay
-				c.workers.Go(func() { c.followUpFlush(delay, retryDelay) })
-			}
 			return nil
 		}
 		if errors.Is(err, errOutdatedModel) {

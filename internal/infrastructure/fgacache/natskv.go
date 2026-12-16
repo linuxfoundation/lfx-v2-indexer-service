@@ -131,12 +131,14 @@ func (s *natsKVStore) bound(ctx context.Context) (jetstream.KeyValue, error) {
 	return kv, nil
 }
 
+// HealthCheck reads the bucket's stream info through a stream handle of its
+// own, as CurrentMarker does: kv.Status rewrites stream info that concurrent
+// Gets on the shared handle read.
 func (s *natsKVStore) HealthCheck(ctx context.Context) error {
-	kv, err := s.bound(ctx)
-	if err != nil {
+	if _, err := s.bound(ctx); err != nil {
 		return err
 	}
-	if _, err := kv.Status(ctx); err != nil {
+	if _, err := s.js.Stream(ctx, "KV_"+s.bucket); err != nil {
 		return fmt.Errorf("KV bucket %q status: %w", s.bucket, err)
 	}
 	return nil

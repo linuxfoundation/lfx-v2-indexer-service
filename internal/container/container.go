@@ -473,9 +473,9 @@ func (c *Container) initializeApplication() error {
 	return nil
 }
 
-// enableScopedInvalidation makes FGA writes invalidate only the NATS KV cache
-// markers their tuples can affect, when switched on. Any failure leaves every
-// write invalidating globally; none stops startup.
+// enableScopedInvalidation makes legacy stream FGA writes invalidate only the
+// NATS KV cache markers their tuples can affect, when switched on. Any failure
+// leaves every write invalidating globally; none stops startup.
 func (c *Container) enableScopedInvalidation(reader fgacache.AuthorizationModelReader) {
 	if !c.Config.Cache.ScopedInvalidation || c.FGACache == nil {
 		return
@@ -489,9 +489,11 @@ func (c *Container) enableScopedInvalidation(reader fgacache.AuthorizationModelR
 	if !c.FGACache.EnableScopedInvalidation(context.Background(), reader) {
 		return
 	}
-	if c.deliveryHandler != nil {
-		c.deliveryHandler.EnableScopedInvalidation()
-	}
+	// Request/reply writes keep invalidating globally. When an attempt writes
+	// some batches and then fails before invalidating, the producer's retry
+	// changes only the tuples still missing, so a scoped retry would never
+	// write the markers for the tuples the failed attempt already changed.
+	// The legacy stream flushes globally on redelivery, so it can stay scoped.
 	if c.LegacyAccessHandler != nil {
 		c.LegacyAccessHandler.EnableScopedInvalidation()
 	}

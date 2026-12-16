@@ -5,6 +5,7 @@ package fgacache
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +58,34 @@ func TestCache_EnableScopedInvalidation(t *testing.T) {
 		}, 2*time.Second, 5*time.Millisecond, "the announcement flush and the follow-up flush")
 		_, scoped := c.FGACache.(contracts.ScopedFGACache)
 		assert.True(t, scoped)
+	})
+
+	t.Run("a flush by a failed attempt still gets its follow-up flush", func(t *testing.T) {
+		shortAnnounceDelays(t, 10*time.Millisecond)
+		c, _, w := newScopedTestCache(t)
+		var markerWrites atomic.Int64
+		w.failPut = func(key string) error {
+			if key != ModelMarkerKey || markerWrites.Add(1) > 1 {
+				return nil
+			}
+			// The write lands but its reply is lost, so the next attempt finds
+			// the marker in place and has nothing to flush.
+			_, err := w.KeyValue.Put(testContext(t), ModelMarkerKey, []byte(testModelA))
+			require.NoError(t, err)
+			return errors.New("nats: timeout")
+		}
+
+		require.True(t, c.EnableScopedInvalidation(testContext(t), reader(t)))
+
+		assert.Eventually(t, func() bool {
+			n := 0
+			for _, k := range w.writeOrder() {
+				if k == InvalidationKey {
+					n++
+				}
+			}
+			return n == 2
+		}, 2*time.Second, 5*time.Millisecond, "the first attempt's flush and the follow-up flush")
 	})
 
 	t.Run("a graph that cannot be loaded stays global and still announces", func(t *testing.T) {

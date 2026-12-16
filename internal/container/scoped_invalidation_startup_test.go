@@ -61,6 +61,21 @@ func (tupleFGAWriter) Apply(context.Context, string, json.RawMessage) (contracts
 	return contracts.FGAWriteResult{Changed: true, Tuples: []contracts.FGATuple{scopedTestTuple}}, nil
 }
 
+// firstDelivery is a legacy stream message delivered for the first time, so
+// the handler does not flush globally for a redelivery.
+type firstDelivery struct {
+	subject string
+	data    []byte
+	acked   bool
+}
+
+func (d *firstDelivery) Subject() string        { return d.subject }
+func (d *firstDelivery) Data() []byte           { return d.data }
+func (d *firstDelivery) StreamSequence() uint64 { return 1 }
+func (d *firstDelivery) NumDelivered() uint64   { return 1 }
+func (d *firstDelivery) Ack() error             { d.acked = true; return nil }
+func (d *firstDelivery) Term() error            { return nil }
+
 func revisionOf(t *testing.T, kv jetstream.KeyValue, key string) uint64 {
 	t.Helper()
 	entry, err := kv.Get(context.Background(), key)
@@ -72,8 +87,9 @@ func revisionOf(t *testing.T, kv jetstream.KeyValue, key string) uint64 {
 }
 
 // Scoped invalidation is wired only when INVALIDATION_MODE is scoped and the
-// model graph loads; otherwise startup carries on and every write invalidates
-// globally.
+// model graph loads, and only for the legacy stream; otherwise startup carries
+// on and every write invalidates globally. Request/reply writes always
+// invalidate globally.
 func TestScopedInvalidationStartup(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -124,6 +140,7 @@ func TestScopedInvalidationStartup(t *testing.T) {
 				return err == nil
 			}, 5*time.Second, 10*time.Millisecond)
 			c.initializeDelivery()
+			c.LegacyAccessHandler = application.NewLegacyAccessHandler(tupleFGAWriter{}, c.FGACache, logger)
 
 			c.enableScopedInvalidation(modelReader{model: parsedTestModel(t), err: tt.readerErr})
 
@@ -145,11 +162,19 @@ func TestScopedInvalidationStartup(t *testing.T) {
 			c.DeliveryDispatcher.Wait()
 
 			userMarker := fgacache.UserMarkerKey("fixture_resource", scopedTestTuple.User)
+			invAfterReply := revisionOf(t, kv, fgacache.InvalidationKey)
+			assert.Greater(t, invAfterReply, invBefore, "a request/reply write moves inv in every mode")
+			assert.Zero(t, revisionOf(t, kv, userMarker))
+
+			delivery := &firstDelivery{subject: constants.LegacyMemberPutSubject,
+				data: []byte(`{"object_type":"fixture_resource","operation":"member_put","data":{"uid":"r1"}}`)}
+			c.LegacyAccessHandler.Process(context.Background(), delivery)
+			require.True(t, delivery.acked)
 			if tt.wantScoped {
-				assert.Equal(t, invBefore, revisionOf(t, kv, fgacache.InvalidationKey), "a scoped write leaves inv alone")
+				assert.Equal(t, invAfterReply, revisionOf(t, kv, fgacache.InvalidationKey), "a scoped legacy write leaves inv alone")
 				assert.NotZero(t, revisionOf(t, kv, userMarker))
 			} else {
-				assert.Greater(t, revisionOf(t, kv, fgacache.InvalidationKey), invBefore, "a global write moves inv")
+				assert.Greater(t, revisionOf(t, kv, fgacache.InvalidationKey), invAfterReply, "a global legacy write moves inv")
 				assert.Zero(t, revisionOf(t, kv, userMarker))
 			}
 		})

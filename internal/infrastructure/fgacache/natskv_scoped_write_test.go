@@ -1359,6 +1359,77 @@ func TestNATSKV_AnnounceModel(t *testing.T) {
 		assert.False(t, flushed)
 		assert.False(t, w.written(ModelMarkerKey), "a marker without its flush would let later replicas skip it")
 	})
+
+	t.Run("a conflict on a replicated bucket is read again", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelA)
+		w.failPut = loseFirstMarkerUpdate(t, w, testModelA)
+		flushed, err := c.announceModel(testContext(t), testModelB)
+		require.NoError(t, err)
+		assert.True(t, flushed)
+		assert.Equal(t, testModelB, modelMarkerValue(t, w))
+	})
+}
+
+// errReplicatedConflict is the error nats.go returns for a lost Update on a
+// bucket with more than one replica: it does not match ErrKeyExists.
+var errReplicatedConflict = fmt.Errorf("nats: API error: code=400 err_code=10164: %w", jetstream.ErrKeyRevisionMismatch)
+
+// loseFirstMarkerUpdate makes the first inv.model write lose to another
+// replica that writes winner, as on a replicated bucket.
+func loseFirstMarkerUpdate(t *testing.T, w *scopedWriteKV, winner string) func(string) error {
+	var lost atomic.Bool
+	return func(key string) error {
+		if key != ModelMarkerKey || !lost.CompareAndSwap(false, true) {
+			return nil
+		}
+		_, err := w.KeyValue.Put(testContext(t), ModelMarkerKey, []byte(winner))
+		require.NoError(t, err)
+		return errReplicatedConflict
+	}
+}
+
+func TestNATSKV_RenewModelMarker(t *testing.T) {
+	require.False(t, errors.Is(errReplicatedConflict, jetstream.ErrKeyExists), "the fixture must not match ErrKeyExists")
+
+	t.Run("renews its own marker", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelB)
+		w.resetWrites()
+		require.NoError(t, c.renewModelMarker(testContext(t)))
+		assert.True(t, w.written(ModelMarkerKey))
+	})
+
+	t.Run("a conflict on a replicated bucket is not an error", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelB)
+		w.failPut = loseFirstMarkerUpdate(t, w, testModelB)
+		require.NoError(t, c.renewModelMarker(testContext(t)))
+	})
+
+	t.Run("an unreadable marker is reported", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelB)
+		w.resetWrites()
+		w.failGet = func(string) error { return errors.New("kv down") }
+		require.ErrorContains(t, c.renewModelMarker(testContext(t)), "reading model marker")
+		assert.Empty(t, w.writeOrder())
+	})
+
+	t.Run("a missing marker is left alone", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		require.NoError(t, c.renewModelMarker(testContext(t)))
+		assert.Empty(t, w.writeOrder())
+	})
+
+	t.Run("another model's marker is left alone", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelA)
+		w.resetWrites()
+		require.NoError(t, c.renewModelMarker(testContext(t)))
+		assert.Empty(t, w.writeOrder())
+		assert.Equal(t, testModelA, modelMarkerValue(t, w))
+	})
 }
 
 // ── Round trip through the read path ─────────────────────────────────────────

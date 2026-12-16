@@ -408,7 +408,7 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 			return false, errOutdatedModel
 		case string(entry.Value()) == modelID:
 			_, putErr := kv.Update(ctx, ModelMarkerKey, []byte(modelID), entry.Revision())
-			if errors.Is(putErr, jetstream.ErrKeyExists) {
+			if isRevisionConflict(putErr) {
 				continue
 			}
 			// A failed refresh is not fatal: the marker still names this model.
@@ -423,7 +423,7 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 			return false, fmt.Errorf("error flushing the cache for the model announcement: %w", flushErr)
 		}
 		putErr := writeMarker()
-		if errors.Is(putErr, jetstream.ErrKeyExists) {
+		if isRevisionConflict(putErr) {
 			continue // another replica announced first; read it again
 		}
 		if putErr != nil {
@@ -435,21 +435,37 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 }
 
 // renewModelMarker renews inv.model's TTL while it still names modelID, as
-// lfx-v2-fga-sync's keepModelMarkerAlive does. A missing or unreadable marker
-// is left alone, and a conflicting write (another replica announced or renewed
-// first) is not an error.
+// lfx-v2-fga-sync's keepModelMarkerAlive does. A missing marker is left alone,
+// and a conflicting write (another replica announced or renewed first) is not
+// an error. A marker that cannot be read is reported, so a renewal that keeps
+// failing shows up in the logs before the marker expires.
 func (s *natsKVStore) renewModelMarker(ctx context.Context) error {
 	kv, err := s.bound(ctx)
 	if err != nil {
 		return err
 	}
 	entry, err := kv.Get(ctx, ModelMarkerKey)
-	if err != nil || string(entry.Value()) != s.modelID {
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("error reading model marker: %w", err)
+	}
+	if string(entry.Value()) != s.modelID {
 		return nil
 	}
 	if _, err = kv.Update(ctx, ModelMarkerKey, []byte(s.modelID), entry.Revision()); err != nil &&
-		!errors.Is(err, jetstream.ErrKeyExists) {
+		!isRevisionConflict(err) {
 		return err
 	}
 	return nil
+}
+
+// isRevisionConflict reports whether a conditional write lost to another
+// writer. Create reports that as ErrKeyExists. Update reports
+// ErrKeyRevisionMismatch, and matches ErrKeyExists only on a bucket with one
+// replica, so checking ErrKeyExists alone misses conflicts on replicated
+// buckets.
+func isRevisionConflict(err error) bool {
+	return errors.Is(err, jetstream.ErrKeyExists) || errors.Is(err, jetstream.ErrKeyRevisionMismatch)
 }

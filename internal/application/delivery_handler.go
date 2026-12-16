@@ -66,12 +66,6 @@ func NewDeliveryHandler(index indexProcessor, fga contracts.FGAWriter, cache con
 	}
 }
 
-// EnableScopedInvalidation makes FGA writes invalidate only the cache
-// markers their tuples can affect. Call it before the handler starts.
-func (h *DeliveryHandler) EnableScopedInvalidation() {
-	h.fga.scoped = true
-}
-
 // Handle runs the request's halves concurrently, replies, and returns only
 // after both halves have stopped, so the next request for the same object
 // never overlaps this one even after a timeout reply. A request whose

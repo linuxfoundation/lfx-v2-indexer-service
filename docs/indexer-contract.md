@@ -586,11 +586,15 @@ same `CACHE_BACKEND`, and the same `CACHE_BUCKET` on the same NATS server for
 `natskv`, or the same `VALKEY_ADDR` for `valkey`.
 
 By default (`INVALIDATION_MODE=global`) the indexer records only the global
-`inv` marker. With `CACHE_BACKEND=natskv` and `INVALIDATION_MODE=scoped` it
-invalidates as fga-sync's scoped mode does: from the authorization model it
-writes only the type markers (`inv.t.<type>`) and user markers
-(`inv.u.<type>.<user>`) that a write's tuples can change, and leaves `inv`
-alone. Scoped mode needs the FGA writer (`OPENFGA_API_URL` and
+`inv` marker. With `CACHE_BACKEND=natskv` and `INVALIDATION_MODE=scoped`,
+writes from the legacy stream invalidate as fga-sync's scoped mode does: from
+the authorization model the indexer writes only the type markers
+(`inv.t.<type>`) and user markers (`inv.u.<type>.<user>`) that a write's
+tuples can change, and leaves `inv` alone. Writes on
+`lfx.indexer.index.{object_type}` always record `inv`: when an attempt writes
+some tuples and fails before invalidating, the producer's retry changes only
+the tuples still missing, so scoped markers written for the retry would miss
+the tuples the failed attempt changed. Scoped mode needs the FGA writer (`OPENFGA_API_URL` and
 `OPENFGA_STORE_ID`) and `OPENFGA_AUTH_MODEL_ID`: the model graph is read by
 that ID, so without it the graph cannot load and the indexer keeps
 invalidating globally. Like fga-sync, each replica renews
