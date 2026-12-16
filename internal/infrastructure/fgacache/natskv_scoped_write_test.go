@@ -1380,6 +1380,22 @@ func TestNATSKV_AnnounceModel(t *testing.T) {
 		assert.True(t, w.written(InvalidationKey))
 		assert.Equal(t, testModelB, modelMarkerValue(t, w))
 	})
+
+	t.Run("a flush before a failed marker read is still reported", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelA)
+		w.failPut = loseFirstMarkerUpdate(t, w, testModelA)
+		var reads atomic.Int64
+		w.failGet = func(key string) error {
+			if key == ModelMarkerKey && reads.Add(1) > 1 {
+				return errors.New("kv down")
+			}
+			return nil
+		}
+		flushed, err := c.announceModel(testContext(t), testModelB)
+		require.ErrorContains(t, err, "reading model marker")
+		assert.True(t, flushed, "the caller schedules the follow-up flush only when one was reported")
+	})
 }
 
 // errReplicatedConflict is the error nats.go returns for a lost Update on a

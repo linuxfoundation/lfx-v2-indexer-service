@@ -403,7 +403,7 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 				return e
 			}
 		case getErr != nil:
-			return false, fmt.Errorf("error reading model marker: %w", getErr)
+			return flushed, fmt.Errorf("error reading model marker: %w", getErr)
 		case string(entry.Value()) > modelID:
 			return false, errOutdatedModel
 		case string(entry.Value()) == modelID:
