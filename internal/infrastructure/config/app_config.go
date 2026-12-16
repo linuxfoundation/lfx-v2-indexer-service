@@ -262,7 +262,7 @@ func LoadConfig() (*AppConfig, error) {
 				return strings.Split(value, ",")
 			}(),
 		},
-		Cache: loadCacheConfig(),
+		Cache: loadCacheConfig(logger),
 		AccessCheck: AccessCheckConfig{
 			Enabled: getEnvBoolWithLogging("ACCESS_CHECK_ENABLED", false, envVarsUsed, defaultsUsed, logger),
 		},

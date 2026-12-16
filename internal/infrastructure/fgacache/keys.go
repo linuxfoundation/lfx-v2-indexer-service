@@ -123,12 +123,8 @@ func objectType(object string) (string, bool) {
 	if !found || typ == "" || id == "" {
 		return "", false
 	}
-	for _, r := range typ {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
-		default:
-			return "", false
-		}
+	if !validTypeName(typ) {
+		return "", false
 	}
 	return typ, true
 }

@@ -240,6 +240,28 @@ func (c *failSafe) Invalidate(
 	return m, onlyMine, nil
 }
 
+// InvalidateTuples scopes the invalidation when the store can, and is
+// Invalidate otherwise. Like Invalidate it reaches the store even while it is
+// down.
+func (c *failSafe) InvalidateTuples(
+	ctx context.Context, before contracts.InvalidationMarker, tuples []contracts.FGATuple,
+) (contracts.InvalidationMarker, bool, error) {
+	scoped, ok := c.inner.(contracts.ScopedFGACache)
+	if !ok {
+		return c.Invalidate(ctx, before)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	m, onlyMine, err := scoped.InvalidateTuples(callCtx, before, tuples)
+	if err := c.result(ctx, err); err != nil {
+		return contracts.InvalidationMarker{}, false, err
+	}
+	if !onlyMine {
+		c.metrics.overtaken(ctx)
+	}
+	return m, onlyMine, nil
+}
+
 // Seed counts a seed skipped because a marker moved during the write as an
 // overtaken invalidation; the store is healthy, so it is not an error.
 func (c *failSafe) Seed(ctx context.Context, relationKeys []string, m contracts.InvalidationMarker) error {

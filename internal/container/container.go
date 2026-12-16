@@ -76,6 +76,8 @@ type Container struct {
 	fgaWriter *fga.Writer
 	// DeliveryDispatcher orders request/reply deliveries per object.
 	DeliveryDispatcher *application.OrderedDispatcher
+	// deliveryHandler is the handler behind DeliveryDispatcher.
+	deliveryHandler *application.DeliveryHandler
 	// LegacyAccessHandler and LegacyAccessAdvisoryHandler serve
 	// lfx-v2-fga-sync's fga-sync-events stream when
 	// LEGACY_ACCESS_MUTATION_ENABLED is set, and are nil otherwise.
@@ -462,7 +464,39 @@ func (c *Container) initializeApplication() error {
 	if err := c.initializeAccessCheck(); err != nil {
 		return err
 	}
-	return c.initializeLegacyAccessMutation()
+	if err := c.initializeLegacyAccessMutation(); err != nil {
+		return err
+	}
+	if c.Config.Cache.ScopedInvalidation && c.fgaWriter != nil {
+		c.enableScopedInvalidation(c.fgaWriter)
+	}
+	return nil
+}
+
+// enableScopedInvalidation makes legacy stream FGA writes invalidate only the
+// NATS KV cache markers their tuples can affect, when switched on. Any failure
+// leaves every write invalidating globally; none stops startup.
+func (c *Container) enableScopedInvalidation(reader fgacache.AuthorizationModelReader) {
+	if !c.Config.Cache.ScopedInvalidation || c.FGACache == nil {
+		return
+	}
+	logger := logging.WithComponent(c.Logger, constants.ComponentContainer)
+	if c.FGACache.Backend != config.CacheBackendNATSKV {
+		logger.Warn("scoped FGA cache invalidation needs the natskv cache backend; invalidating globally",
+			"backend", c.FGACache.Backend)
+		return
+	}
+	if !c.FGACache.EnableScopedInvalidation(context.Background(), reader) {
+		return
+	}
+	// Request/reply writes keep invalidating globally. When an attempt writes
+	// some batches and then fails before invalidating, the producer's retry
+	// changes only the tuples still missing, so a scoped retry would never
+	// write the markers for the tuples the failed attempt already changed.
+	// The legacy stream flushes globally on redelivery, so it can stay scoped.
+	if c.LegacyAccessHandler != nil {
+		c.LegacyAccessHandler.EnableScopedInvalidation()
+	}
 }
 
 // initializeAccessCheck wires the lfx.access_check.* handlers when
@@ -610,6 +644,7 @@ func (c *Container) initializeDelivery() {
 			"No FGA cache backend; request/reply FGA operations reply transient")
 	}
 	handler := application.NewDeliveryHandler(c.MessageProcessor, writer, cache, c.Config.NATS.RequestTimeout, c.Logger)
+	c.deliveryHandler = handler
 	c.DeliveryDispatcher = application.NewOrderedDispatcher(handler, c.Config.NATS.WorkerCount)
 	c.MessageProcessor.ConfigureDelivery(c.Config.NATS.IndexerIndexSubject, c.DeliveryDispatcher.Dispatch)
 }

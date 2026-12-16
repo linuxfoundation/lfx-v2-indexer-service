@@ -4,6 +4,8 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,7 +19,7 @@ func clearCacheEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
 		"CACHE_BACKEND", "CACHE_TIMEOUT", "CACHE_RETRY_INTERVAL", "CACHE_BUCKET", "CACHE_TTL",
-		"VALKEY_ADDR", "VALKEY_TLS", "VALKEY_USERNAME_FILE", "VALKEY_PASSWORD_FILE",
+		"VALKEY_ADDR", "VALKEY_TLS", "VALKEY_USERNAME_FILE", "VALKEY_PASSWORD_FILE", "INVALIDATION_MODE",
 	} {
 		t.Setenv(key, "")
 	}
@@ -250,4 +252,58 @@ func TestCacheConfig_NormalizeValkeyAddr(t *testing.T) {
 			assert.Equal(t, tt.wantAddr, got.ValkeyAddr)
 		})
 	}
+}
+
+func TestLoadCacheConfig_InvalidationMode(t *testing.T) {
+	tests := []struct {
+		name       string
+		value      string
+		set        bool
+		wantScoped bool
+		wantWarn   bool
+	}{
+		{name: "unset", wantScoped: false},
+		{name: "empty", value: "", set: true, wantScoped: false},
+		{name: "global", value: "global", set: true, wantScoped: false},
+		{name: "scoped", value: "scoped", set: true, wantScoped: true},
+		{name: "upper case", value: "SCOPED", set: true, wantScoped: true},
+		{name: "surrounding space", value: " scoped ", set: true, wantScoped: true},
+		{name: "unknown", value: "junk", set: true, wantScoped: false, wantWarn: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearCacheEnv(t)
+			if tt.set {
+				t.Setenv("INVALIDATION_MODE", tt.value)
+			} else {
+				require.NoError(t, os.Unsetenv("INVALIDATION_MODE"))
+			}
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+			cfg := loadCacheConfig(logger)
+
+			assert.Equal(t, tt.wantScoped, cfg.ScopedInvalidation)
+			normalized, reason := cfg.Normalize()
+			assert.Empty(t, reason, "an invalidation mode never turns the cache off")
+			assert.Equal(t, CacheBackendNone, normalized.Backend)
+			if tt.wantWarn {
+				assert.Contains(t, logs.String(), "level=WARN")
+				assert.Contains(t, logs.String(), "INVALIDATION_MODE")
+			} else {
+				assert.NotContains(t, logs.String(), "level=WARN")
+			}
+		})
+	}
+}
+
+func TestLoadConfig_ScopedInvalidationFromEnv(t *testing.T) {
+	clearCacheEnv(t)
+	t.Setenv("CACHE_BACKEND", "natskv")
+	t.Setenv("INVALIDATION_MODE", "scoped")
+
+	cfg, err := LoadConfig()
+	require.NoError(t, err)
+	assert.True(t, cfg.Cache.ScopedInvalidation)
 }

@@ -94,9 +94,39 @@ func (w *Writer) deleteAccess(op types.FGAOperation) (string, leasedRun, error) 
 
 func syncWriteResult(result syncResult) contracts.FGAWriteResult {
 	return contracts.FGAWriteResult{
-		Changed:  changed(len(result.writes), len(result.deletes), result.skipped),
+		Changed:  changed(len(result.writes), len(result.deletes), len(result.skippedWrites)),
 		SeedKeys: result.seedKeys,
+		Tuples:   changedTuples(result.writes, result.deletes, result.skippedWrites),
 	}
+}
+
+// changedTuples lists writes and deletes, leaving out the writes OpenFGA
+// skipped as invalid.
+func changedTuples(
+	writes []client.ClientTupleKey,
+	deletes []client.ClientTupleKeyWithoutCondition,
+	skippedWrites []string,
+) []contracts.FGATuple {
+	skipped := make(map[string]bool, len(skippedWrites))
+	for _, tupleStr := range skippedWrites {
+		skipped[tupleStr] = true
+	}
+	tuples := make([]contracts.FGATuple, 0, len(writes)+len(deletes))
+	for _, w := range writes {
+		if skipped[tupleString(w.Object, w.Relation, w.User)] {
+			continue
+		}
+		tuples = append(tuples, contracts.FGATuple{
+			Object: w.Object, Relation: w.Relation, User: w.User, Conditioned: w.Condition != nil,
+		})
+	}
+	for _, d := range deletes {
+		tuples = append(tuples, contracts.FGATuple{Object: d.Object, Relation: d.Relation, User: d.User})
+	}
+	if len(tuples) == 0 {
+		return nil
+	}
+	return tuples
 }
 
 // changed reports whether a successful write stored or removed any tuple.
@@ -233,7 +263,10 @@ func (w *Writer) applyChanges(
 	}
 	skipped, err := w.store.writeAndDeleteTuples(ctx, writes, deletes)
 	if err != nil {
-		return contracts.FGAWriteResult{Changed: true}, err
+		return contracts.FGAWriteResult{Changed: true, Tuples: changedTuples(writes, deletes, skipped)}, err
 	}
-	return contracts.FGAWriteResult{Changed: changed(len(writes), len(deletes), len(skipped))}, nil
+	return contracts.FGAWriteResult{
+		Changed: changed(len(writes), len(deletes), len(skipped)),
+		Tuples:  changedTuples(writes, deletes, skipped),
+	}, nil
 }

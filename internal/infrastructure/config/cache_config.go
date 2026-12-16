@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -19,6 +20,12 @@ const (
 	CacheBackendNone   = "none"
 	CacheBackendNATSKV = "natskv"
 	CacheBackendValkey = "valkey"
+)
+
+// FGA cache invalidation modes selectable with INVALIDATION_MODE.
+const (
+	InvalidationModeGlobal = "global"
+	InvalidationModeScoped = "scoped"
 )
 
 // CacheConfig selects and tunes the FGA check cache.
@@ -36,6 +43,10 @@ type CacheConfig struct {
 	// well-formed one the cache reads and writes no entries. NATS KV seeds are
 	// also skipped while lfx-v2-fga-sync has announced another model.
 	AuthModelID string `json:"auth_model_id"`
+	// ScopedInvalidation makes FGA writes invalidate only the NATS KV cache
+	// markers their tuples can affect. It is on when INVALIDATION_MODE is
+	// "scoped".
+	ScopedInvalidation bool `json:"scoped_invalidation"`
 
 	ValkeyAddr     string `json:"valkey_addr"`
 	ValkeyTLS      bool   `json:"valkey_tls"`
@@ -48,8 +59,8 @@ type CacheConfig struct {
 	malformed string
 }
 
-// loadCacheConfig reads the CACHE_* and VALKEY_* settings.
-func loadCacheConfig() CacheConfig {
+// loadCacheConfig reads the CACHE_*, VALKEY_* and INVALIDATION_MODE settings.
+func loadCacheConfig(logger *slog.Logger) CacheConfig {
 	c := CacheConfig{
 		Backend:     os.Getenv("CACHE_BACKEND"),
 		Bucket:      os.Getenv("CACHE_BUCKET"),
@@ -68,7 +79,25 @@ func loadCacheConfig() CacheConfig {
 	c.ValkeyTLS = c.boolean("VALKEY_TLS", true)
 	c.ValkeyUsername = c.secretFile("VALKEY_USERNAME_FILE")
 	c.ValkeyPassword = c.secretFile("VALKEY_PASSWORD_FILE")
+	c.ScopedInvalidation = scopedInvalidation(logger)
 	return c
+}
+
+// scopedInvalidation reads INVALIDATION_MODE. An unknown value invalidates
+// globally rather than turning the cache off: global is always correct, only
+// slower to refill.
+func scopedInvalidation(logger *slog.Logger) bool {
+	value := os.Getenv("INVALIDATION_MODE")
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case InvalidationModeScoped:
+		return true
+	case "", InvalidationModeGlobal:
+		return false
+	default:
+		logger.Warn("unknown INVALIDATION_MODE, invalidating the FGA cache globally",
+			"value", value, "want", InvalidationModeGlobal+" or "+InvalidationModeScoped)
+		return false
+	}
 }
 
 func (c *CacheConfig) setMalformed(format string, args ...any) {

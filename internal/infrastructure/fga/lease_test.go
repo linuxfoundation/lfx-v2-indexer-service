@@ -273,6 +273,10 @@ func (f *tupleServer) BatchCheck(context.Context, client.ClientBatchCheckRequest
 	return nil, errors.New("tupleServer does not answer checks")
 }
 
+func (f *tupleServer) ReadAuthorizationModel(context.Context) (*openfga.AuthorizationModel, error) {
+	return nil, errors.New("tupleServer has no authorization model")
+}
+
 func (f *tupleServer) writers() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

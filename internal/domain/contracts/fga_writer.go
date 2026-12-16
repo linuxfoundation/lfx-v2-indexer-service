@@ -38,6 +38,19 @@ type FGAWriteResult struct {
 	// SeedKeys are relation keys known to be allowed after the write, for
 	// seeding the cache once it has been invalidated.
 	SeedKeys []string
+	// Tuples are the tuples written or deleted, for scoping the cache
+	// invalidation. Alongside an error they are every tuple sent, since any
+	// batch before the failing one may have landed.
+	Tuples []FGATuple
+}
+
+// FGATuple is one tuple an FGA operation wrote or deleted.
+type FGATuple struct {
+	Object   string
+	Relation string
+	User     string
+	// Conditioned is true for a write that carried an OpenFGA condition.
+	Conditioned bool
 }
 
 // FGAWriter applies one fga-sync generic access operation (update_access,

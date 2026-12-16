@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,9 @@ type natsKVStore struct {
 	// modelID is the authorization model the FGA writer pins, which scopes
 	// every entry key. Without a well-formed one no entry is read or written.
 	modelID string
+	// logger records why a scoped invalidation fell back to inv; nil uses
+	// slog.Default.
+	logger *slog.Logger
 	// sawOtherModel is set once inv.model has named another model, and cleared
 	// only when it names modelID, so a marker that then expires or is deleted
 	// keeps blocking seeds, as lfx-v2-fga-sync's modelFence does. Seeds check
@@ -70,6 +74,10 @@ type natsKVStore struct {
 	// and connect rewrites the marker before reporting the store healthy,
 	// because the result is also readable by lfx-v2-fga-sync.
 	repairsPending atomic.Int64
+
+	// graph, when set, lets InvalidateTuples scope an invalidation to the
+	// markers a write can affect.
+	graph atomic.Pointer[modelGraph]
 
 	// afterWrites, when set by tests, runs between Set's writes and its
 	// second marker read.
@@ -123,12 +131,14 @@ func (s *natsKVStore) bound(ctx context.Context) (jetstream.KeyValue, error) {
 	return kv, nil
 }
 
+// HealthCheck reads the bucket's stream info through a stream handle of its
+// own, as CurrentMarker does: kv.Status rewrites stream info that concurrent
+// Gets on the shared handle read.
 func (s *natsKVStore) HealthCheck(ctx context.Context) error {
-	kv, err := s.bound(ctx)
-	if err != nil {
+	if _, err := s.bound(ctx); err != nil {
 		return err
 	}
-	if _, err := kv.Status(ctx); err != nil {
+	if _, err := s.js.Stream(ctx, "KV_"+s.bucket); err != nil {
 		return fmt.Errorf("KV bucket %q status: %w", s.bucket, err)
 	}
 	return nil
@@ -344,7 +354,7 @@ func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contra
 		relationKeys = append(relationKeys, relationKey)
 	}
 	markers := scopedMarkerKeys(relationKeys)
-	overtaken, err := s.seedOvertaken(ctx, kv, markers, m.StartSeq())
+	overtaken, err := s.seedOvertaken(ctx, kv, markers, m)
 	if err != nil {
 		return err
 	}
@@ -393,7 +403,7 @@ func (s *natsKVStore) Set(ctx context.Context, results map[string]bool, m contra
 	current, err = s.invMarker(ctx, kv)
 	moved := err != nil || current.Time().After(m.Time())
 	if !moved {
-		overtaken, err = s.seedOvertaken(ctx, kv, markers, m.StartSeq())
+		overtaken, err = s.seedOvertaken(ctx, kv, markers, m)
 		moved = err != nil || overtaken
 	}
 	if !moved {
@@ -509,7 +519,7 @@ func (s *natsKVStore) Seed(ctx context.Context, relationKeys []string, m contrac
 		return err
 	}
 	markers := scopedMarkerKeys(relationKeys)
-	overtaken, err := s.seedOvertaken(ctx, kv, markers, m.StartSeq())
+	overtaken, err := s.seedOvertaken(ctx, kv, markers, m)
 	if err != nil {
 		return err
 	}
@@ -525,7 +535,7 @@ func (s *natsKVStore) Seed(ctx context.Context, relationKeys []string, m contrac
 	if err := s.Set(ctx, results, m); err != nil {
 		return err
 	}
-	overtaken, err = s.seedOvertaken(ctx, kv, markers, m.StartSeq())
+	overtaken, err = s.seedOvertaken(ctx, kv, markers, m)
 	if err == nil && !overtaken {
 		return nil
 	}
@@ -536,12 +546,13 @@ func (s *natsKVStore) Seed(ctx context.Context, relationKeys []string, m contrac
 }
 
 // seedOvertaken reports whether a marker in markers was written after
-// startSeq, or inv.model names another model than the pinned one. A missing
+// m.StartSeq by anything but the invalidation that returned m, or inv.model names another model than the pinned one. A missing
 // marker has not moved, and a missing inv.model matches every model unless
 // another model has been seen since modelID was last announced.
 func (s *natsKVStore) seedOvertaken(
-	ctx context.Context, kv jetstream.KeyValue, markers []string, startSeq uint64,
+	ctx context.Context, kv jetstream.KeyValue, markers []string, m contracts.InvalidationMarker,
 ) (bool, error) {
+	startSeq := m.StartSeq()
 	moved := make([]bool, len(markers))
 	errs := make([]error, len(markers))
 	if err := s.each(ctx, len(markers), func(i int) {
@@ -551,7 +562,8 @@ func (s *natsKVStore) seedOvertaken(
 		case err != nil:
 			errs[i] = fmt.Errorf("read scoped invalidation marker: %w", err)
 		default:
-			moved[i] = entry.Revision() > startSeq
+			own, ok := m.OwnRevision(markers[i])
+			moved[i] = entry.Revision() > startSeq && (!ok || entry.Revision() != own)
 		}
 	}); err != nil {
 		return false, err

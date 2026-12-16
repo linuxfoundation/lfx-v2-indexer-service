@@ -50,6 +50,13 @@ func (m *mockFGAClient) BatchCheck(
 	return resp, args.Error(1)
 }
 
+func (m *mockFGAClient) ReadAuthorizationModel(ctx context.Context) (*openfga.AuthorizationModel, error) {
+	args := m.Called(ctx)
+	//nolint:errcheck // the error is passed through to the caller
+	model, _ := args.Get(0).(*openfga.AuthorizationModel)
+	return model, args.Error(1)
+}
+
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }

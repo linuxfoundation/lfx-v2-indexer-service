@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -39,6 +40,7 @@ type fakeOpenFGA struct {
 	listNames   []string
 	writeStores []string
 	writeModels []string
+	modelReads  []string
 }
 
 func (f *fakeOpenFGA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +53,12 @@ func (f *fakeOpenFGA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.listNames = append(f.listNames, r.URL.Query().Get("name"))
 		stores, next := f.pages(f.listCalls, r.URL.Query().Get("continuation_token"))
 		_ = json.NewEncoder(w).Encode(map[string]any{"stores": stores, "continuation_token": next})
+	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/authorization-models/"):
+		f.modelReads = append(f.modelReads, r.URL.Path)
+		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		_ = json.NewEncoder(w).Encode(map[string]any{"authorization_model": map[string]any{
+			"id": id, "schema_version": "1.1", "type_definitions": []any{map[string]any{"type": "user"}},
+		}})
 	case r.Method == http.MethodPost && len(r.URL.Path) > len("/stores/"):
 		f.writeStores = append(f.writeStores, r.URL.Path)
 		var body struct {
@@ -207,6 +215,51 @@ func TestWritesCarryTheConfiguredAuthorizationModel(t *testing.T) {
 			assert.Equal(t, []string{configured}, f.writeModels)
 		})
 	}
+}
+
+// The model graph must be built from the model this writer pins, read from
+// the store it writes to, which may still be being looked up at startup.
+func TestReadAuthorizationModelReadsThePinnedModelOnceTheStoreIsFound(t *testing.T) {
+	const modelID = "01HVMMBCMGZNT3SED4Z17ECXCA"
+	f, url := newFakeOpenFGA(t, func(call int, _ string) ([]fakeStore, string) {
+		if call < 3 {
+			return nil, ""
+		}
+		return []fakeStore{{ID: testStoreID, Name: "lfx-core"}}, ""
+	})
+	w := New(Config{APIURL: url, StoreName: "lfx-core", AuthModelID: modelID, LookupRetryInterval: 10 * time.Millisecond},
+		noLease{}, discardLogger())
+	defer w.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	model, err := w.ReadAuthorizationModel(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, modelID, model.Id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	assert.Equal(t, []string{"/stores/" + testStoreID + "/authorization-models/" + modelID}, f.modelReads)
+}
+
+func TestReadAuthorizationModelFailsWithoutAStoreOrConfiguration(t *testing.T) {
+	t.Run("not configured", func(t *testing.T) {
+		w := New(Config{}, noLease{}, discardLogger())
+		defer w.Close()
+		_, err := w.ReadAuthorizationModel(context.Background())
+		assert.ErrorIs(t, err, contracts.ErrFGANotConfigured)
+	})
+
+	t.Run("store not found before the deadline", func(t *testing.T) {
+		_, url := newFakeOpenFGA(t, func(int, string) ([]fakeStore, string) { return nil, "" })
+		w := New(Config{APIURL: url, StoreName: "lfx-core", AuthModelID: "01HVMMBCMGZNT3SED4Z17ECXCA",
+			LookupRetryInterval: 10 * time.Millisecond}, noLease{}, discardLogger())
+		defer w.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := w.ReadAuthorizationModel(ctx)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 func TestNewWithMalformedAuthorizationModelIsNotConfigured(t *testing.T) {

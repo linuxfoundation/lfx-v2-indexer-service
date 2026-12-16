@@ -585,13 +585,48 @@ producer retries once the cache is configured. Before any producer sends
 same `CACHE_BACKEND`, and the same `CACHE_BUCKET` on the same NATS server for
 `natskv`, or the same `VALKEY_ADDR` for `valkey`.
 
-The indexer records only the global `inv` marker, but it also writes the
-tuples it granted to the cache. On `natskv` it skips those entries, or removes
-them, when one of fga-sync's narrower markers for them (`inv.t.<type>`,
-`inv.u.<type>.<user>`) was written during the operation, or when
-`OPENFGA_AUTH_MODEL_ID` is set and `inv.model` names another model. fga-sync in
-scoped invalidation mode records a revocation only in those markers, so an
-entry written over one would undo it. Once `inv.model` has named another
+By default (`INVALIDATION_MODE=global`) the indexer records only the global
+`inv` marker. With `CACHE_BACKEND=natskv` and `INVALIDATION_MODE=scoped`,
+writes from the legacy stream invalidate as fga-sync's scoped mode does: from
+the authorization model the indexer writes only the type markers
+(`inv.t.<type>`) and user markers (`inv.u.<type>.<user>`) that a write's
+tuples can change, and leaves `inv` alone. Writes on
+`lfx.indexer.index.{object_type}` always record `inv`: when an attempt writes
+some tuples and fails before invalidating, the producer's retry changes only
+the tuples still missing, so scoped markers written for the retry would miss
+the tuples the failed attempt changed. Scoped mode needs the FGA writer (`OPENFGA_API_URL` and
+`OPENFGA_STORE_ID`) and `OPENFGA_AUTH_MODEL_ID`: the model graph is read by
+that ID, so without it the graph cannot load and the indexer keeps
+invalidating globally. Like fga-sync, each replica renews
+`inv.model` hourly while it names the replica's model, so the marker outlives
+the bucket TTL after fga-sync stops running.
+
+If the model cannot be read or announced at startup, the indexer logs the
+failure once and every write records `inv` until the next restart. Once
+scoped mode is on, a write still records `inv` when `inv.model` names another
+model, when a tuple is conditioned, names a relation the model does not
+define or has a malformed object, when a write changes no tuples, or when
+`inv.model` cannot be read or a marker write fails. Each such write logs
+"scoped FGA cache invalidation fell back to the global marker" with a
+`reason` field (`model_mismatch`, `conditioned_tuple`, `unknown_relation`,
+`malformed_object`, `no_tuples`, `model_check_failed`,
+`scoped_write_failed`): at warn for a model mismatch or a failed marker read
+or write, at debug otherwise. A redelivered legacy stream message also
+records `inv` (see "Consuming the legacy stream"). More than 32 user markers
+in one write are folded into their type markers.
+Other backends always record `inv`.
+
+Switch the indexer to scoped only after every fga-sync replica reading the
+same bucket runs `read-scoped` or `scoped`: an fga-sync replica in global
+mode reads only `inv`, so it would keep serving answers that a scoped marker
+revoked.
+
+The indexer also writes the tuples it granted to the cache. On `natskv` it
+skips those entries, or removes them, when a narrower marker for them
+(`inv.t.<type>`, `inv.u.<type>.<user>`) was written by another invalidation
+during the operation, or when `OPENFGA_AUTH_MODEL_ID` is set and `inv.model`
+names another model. A scoped invalidation records a revocation only in those
+markers, so an entry written over one would undo it. Once `inv.model` has named another
 model, the entries stay skipped while the marker is missing, until it names
 the pinned model again or the indexer restarts. Under the same conditions, or
 when `inv.model` cannot be read, access checks serve no cached result and ask
@@ -643,7 +678,12 @@ below). Producers do not change.
   invalidated, terminated when it is rejected, and left for redelivery on any
   transient error, including a failed invalidation. A rejection that comes
   after part of the write landed, and whose invalidation failed, is also left
-  for redelivery rather than terminated. It is never Nak'ed. One
+  for redelivery rather than terminated. A redelivered message (or one
+  whose delivery count is unknown) also records the global `inv` marker once
+  it is applied or rejected, as fga-sync does: an earlier attempt by either
+  service may have written its tuples and failed to invalidate, and this
+  attempt would then change nothing for them. If that marker write fails, the
+  message is left for redelivery. It is never Nak'ed. One
   attempt is limited to 90s, including the wait for a busy object lease. The
   cache invalidation after a write has its own 5s limit, so it still runs when
   the write used the whole 90s.

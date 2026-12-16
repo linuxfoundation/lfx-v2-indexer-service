@@ -22,6 +22,9 @@ type InvalidationMarker struct {
 	startSeq   uint64
 	generation string
 	counter    int64
+	// ownRevisions are the store revisions of the scoped markers written by
+	// the invalidation that returned the marker.
+	ownRevisions map[string]uint64
 }
 
 // NewTimeMarker returns a marker for backends that compare store write times.
@@ -51,6 +54,30 @@ func (m InvalidationMarker) WithStartSeq(seq uint64) InvalidationMarker {
 // StartSeq returns the store sequence set by WithStartSeq.
 func (m InvalidationMarker) StartSeq() uint64 {
 	return m.startSeq
+}
+
+// WithOwnRevisions returns m carrying the store revision of each scoped
+// marker key its invalidation wrote, so Seed can tell those writes from any
+// other. The map is copied.
+func (m InvalidationMarker) WithOwnRevisions(revisions map[string]uint64) InvalidationMarker {
+	m.ownRevisions = make(map[string]uint64, len(revisions))
+	for key, revision := range revisions {
+		m.ownRevisions[key] = revision
+	}
+	return m
+}
+
+// OwnRevision returns the revision set by WithOwnRevisions for key, and
+// whether there is one.
+func (m InvalidationMarker) OwnRevision(key string) (uint64, bool) {
+	revision, ok := m.ownRevisions[key]
+	return revision, ok
+}
+
+// Scoped reports whether the invalidation that returned m wrote scoped
+// markers rather than the global one.
+func (m InvalidationMarker) Scoped() bool {
+	return len(m.ownRevisions) > 0
 }
 
 // NewCounterMarker returns a marker for backends that compare an
@@ -122,4 +149,13 @@ type FGACache interface {
 	// HealthCheck reports whether the store is reachable. It is never part
 	// of readiness.
 	HealthCheck(ctx context.Context) error
+}
+
+// ScopedFGACache is an FGACache that can invalidate only the cached checks a
+// set of tuple changes can affect. Its results follow Invalidate's contract,
+// and a marker it returns may be passed to Seed. It invalidates globally, as
+// Invalidate does, whenever it cannot scope the change.
+type ScopedFGACache interface {
+	FGACache
+	InvalidateTuples(ctx context.Context, before InvalidationMarker, tuples []FGATuple) (m InvalidationMarker, onlyMine bool, err error)
 }
