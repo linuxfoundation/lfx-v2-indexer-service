@@ -212,7 +212,10 @@ func testMemberPut(t *testing.T, admin *client.OpenFgaClient, w *fga.Writer) {
 	writeTuple(t, admin, object, "organizer", "user:alice")
 
 	result := mustApply(t, w, `{"object_type":"meeting","operation":"member_put","data":{"uid":"m-put","username":"alice","relations":["host"]}}`)
-	assert.Equal(t, contracts.FGAWriteResult{Changed: true}, result)
+	assert.Equal(t, contracts.FGAWriteResult{
+		Changed: true,
+		Tuples:  []contracts.FGATuple{{Object: object, Relation: "host", User: "user:alice"}},
+	}, result)
 	assert.Equal(t, []string{"host@user:alice", "organizer@user:alice"}, readTuples(t, admin, object))
 
 	result = mustApply(t, w, `{"object_type":"meeting","operation":"member_put","data":{"uid":"m-put","username":"alice",`+
@@ -253,7 +256,12 @@ func testDeleteAccess(t *testing.T, admin *client.OpenFgaClient, w *fga.Writer) 
 
 	result := mustApply(t, w, `{"object_type":"committee","operation":"delete_access","data":{"uid":"c-delete"}}`)
 
-	assert.Equal(t, contracts.FGAWriteResult{Changed: true}, result)
+	assert.True(t, result.Changed)
+	assert.ElementsMatch(t, []contracts.FGATuple{
+		{Object: object, Relation: "viewer", User: "user:*"},
+		{Object: object, Relation: "writer", User: "user:alice"},
+		{Object: object, Relation: "project", User: "project:p1"},
+	}, result.Tuples)
 	assert.Equal(t, []string{"auditor@team:auditors#member"}, readTuples(t, admin, object))
 }
 

@@ -4,7 +4,9 @@
 package fgacache
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,10 +24,22 @@ type Cache struct {
 	Backend string
 
 	close func()
+
+	// scoped is the NATS KV store, the only backend that can scope an
+	// invalidation; nil for the others.
+	scoped *natsKVStore
+	logger *slog.Logger
+	// background is canceled by Close and bounds the follow-up flush.
+	background context.Context
+	stop       context.CancelFunc
+	metrics    *cacheMetrics
 }
 
-// Close stops the cache's background retry loop.
+// Close stops the cache's background work.
 func (c *Cache) Close() {
+	if c.stop != nil {
+		c.stop()
+	}
 	c.close()
 }
 
@@ -49,12 +63,11 @@ func New(cfg config.CacheConfig, nc *natsgo.Conn, logger *slog.Logger) *Cache {
 			logger.Warn("FGA cache turned off: JetStream unavailable", "error", err.Error())
 			return off()
 		}
-		c := newFailSafe(newNATSKVStore(js, cfg.Bucket, cfg.AuthModelID), cfg.Timeout, cfg.RetryInterval, logger)
-		return &Cache{FGACache: c, IdentityCache: c, Backend: cfg.Backend, close: c.Close}
+		return newNATSKVCache(newNATSKVStore(js, cfg.Bucket, cfg.AuthModelID), cfg.Timeout, cfg.RetryInterval, logger)
 	case config.CacheBackendValkey:
 		store := newValkeyStore(cfg)
 		c := newFailSafe(store, cfg.Timeout, cfg.RetryInterval, logger)
-		return &Cache{FGACache: c, IdentityCache: c, Backend: cfg.Backend, close: func() {
+		return &Cache{FGACache: c, IdentityCache: c, Backend: cfg.Backend, metrics: defaultMetrics(), close: func() {
 			c.Close()
 			store.close()
 		}}
@@ -66,6 +79,19 @@ func New(cfg config.CacheConfig, nc *natsgo.Conn, logger *slog.Logger) *Cache {
 	}
 }
 
+func newNATSKVCache(store *natsKVStore, timeout, retry time.Duration, logger *slog.Logger) *Cache {
+	store.logger = logger
+	c := newFailSafe(store, timeout, retry, logger)
+	background, stop := context.WithCancel(context.Background())
+	return &Cache{
+		FGACache: c, IdentityCache: c, Backend: config.CacheBackendNATSKV, close: c.Close,
+		scoped: store, logger: logger, background: background, stop: stop, metrics: defaultMetrics(),
+	}
+}
+
 func off() *Cache {
-	return &Cache{FGACache: noneCache{}, IdentityCache: noneCache{}, Backend: config.CacheBackendNone, close: func() {}}
+	return &Cache{
+		FGACache: noneCache{}, IdentityCache: noneCache{}, Backend: config.CacheBackendNone, close: func() {},
+		metrics: defaultMetrics(),
+	}
 }

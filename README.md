@@ -407,6 +407,7 @@ FGA_SYNC_RETIRED=false
 # FGA check cache (off by default; run.sh sets natskv, so set it yourself with make run)
 CACHE_BACKEND=none                           # natskv, valkey or none
 CACHE_BUCKET=fga-sync-cache                  # NATS KV bucket, shared with lfx-v2-fga-sync (natskv)
+INVALIDATION_MODE=global                     # global or scoped (natskv): scoped invalidates only the type and user markers a write can change
 CACHE_TIMEOUT=5s                             # Limit for each cache call
 CACHE_RETRY_INTERVAL=30s                     # How often a failed cache is retried
 CACHE_TTL=3h                                 # Lifetime of each cached result (valkey)

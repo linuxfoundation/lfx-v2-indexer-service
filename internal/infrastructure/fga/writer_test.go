@@ -229,10 +229,90 @@ func TestApplyUpdateAccess(t *testing.T) {
 	assert.Equal(t, []client.ClientTupleKeyWithoutCondition{
 		{User: "user:old-member", Relation: "member", Object: "committee:resource-1"},
 	}, deleted)
-	assert.Equal(t, contracts.FGAWriteResult{
-		Changed:  true,
-		SeedKeys: []string{"committee:resource-1#member@user:alice", "committee:resource-1#viewer@user:*"},
-	}, result)
+	assert.True(t, result.Changed)
+	assert.Equal(t, []string{"committee:resource-1#member@user:alice", "committee:resource-1#viewer@user:*"}, result.SeedKeys)
+	assert.ElementsMatch(t, []contracts.FGATuple{
+		{User: "user:*", Relation: "viewer", Object: "committee:resource-1"},
+		{User: "user:alice", Relation: "member", Object: "committee:resource-1"},
+		{User: "project:project-1", Relation: "project", Object: "committee:resource-1"},
+		{User: "committee:committee-0", Relation: "parent", Object: "committee:resource-1"},
+		{User: "meeting:m1", Relation: "meeting", Object: "committee:resource-1"},
+		{User: "user:old-member", Relation: "member", Object: "committee:resource-1"},
+	}, result.Tuples)
+}
+
+// A write OpenFGA skipped as invalid was never stored, so it is not reported.
+func TestApplyReportsTuplesWithoutSkippedWrites(t *testing.T) {
+	m := new(mockFGAClient)
+	m.On("Read", mock.Anything, mock.Anything, readOptions).
+		Return(tuplesResponse(tuple("committee:resource-1", "member", "user:old-member")), nil).Once()
+	m.On("Write", mock.Anything, mock.Anything, mock.Anything).Return((*client.ClientWriteResponse)(nil),
+		makeValidationError("Invalid tuple 'committee:resource-1#bogus@user:alice'. Reason: relation 'committee#bogus' not found"),
+	).Once()
+	m.On("Write", mock.Anything, mock.Anything, mock.Anything).Return(&client.ClientWriteResponse{}, nil).Once()
+
+	result, err := apply(newTestWriter(m), `{"object_type":"committee","operation":"update_access","data":{`+
+		`"uid":"resource-1","relations":{"bogus":["alice"],"member":["bob"]}}}`)
+
+	require.NoError(t, err)
+	assert.True(t, result.Changed)
+	assert.ElementsMatch(t, []contracts.FGATuple{
+		{User: "user:bob", Relation: "member", Object: "committee:resource-1"},
+		{User: "user:old-member", Relation: "member", Object: "committee:resource-1"},
+	}, result.Tuples)
+}
+
+// When a later batch fails an earlier one may have landed, so every tuple
+// sent is reported alongside the error.
+func TestApplyReportsEveryTupleSentWhenALaterBatchFails(t *testing.T) {
+	relations := make([]string, 0, 150)
+	want := make([]contracts.FGATuple, 0, 150)
+	for i := range 150 {
+		relation := fmt.Sprintf("r%d", i)
+		relations = append(relations, `"`+relation+`"`)
+		want = append(want, contracts.FGATuple{User: "user:alice", Relation: relation, Object: "committee:resource-1"})
+	}
+	m := new(mockFGAClient)
+	m.On("Write", mock.Anything, mock.Anything, mock.Anything).Return(&client.ClientWriteResponse{}, nil).Once()
+	m.On("Write", mock.Anything, mock.Anything, mock.Anything).
+		Return((*client.ClientWriteResponse)(nil), fakeStatusErr{code: 500}).Once()
+
+	result, err := apply(newTestWriter(m), `{"object_type":"committee","operation":"member_remove","data":{`+
+		`"uid":"resource-1","username":"alice","relations":[`+strings.Join(relations, ",")+`]}}`)
+
+	require.Error(t, err)
+	assert.True(t, result.Changed)
+	assert.ElementsMatch(t, want, result.Tuples)
+
+	t.Run("update_access", func(t *testing.T) {
+		m := new(mockFGAClient)
+		m.On("Read", mock.Anything, mock.Anything, readOptions).Return(tuplesResponse(), nil).Once()
+		m.On("Write", mock.Anything, mock.Anything, mock.Anything).
+			Return((*client.ClientWriteResponse)(nil), fakeStatusErr{code: 500}).Once()
+
+		result, err := apply(newTestWriter(m), `{"object_type":"committee","operation":"update_access","data":{`+
+			`"uid":"resource-1","relations":{"member":["bob"]}}}`)
+
+		require.Error(t, err)
+		assert.True(t, result.Changed)
+		assert.Equal(t, []contracts.FGATuple{{User: "user:bob", Relation: "member", Object: "committee:resource-1"}}, result.Tuples)
+	})
+}
+
+func writeTuples(writes []client.ClientTupleKey) []contracts.FGATuple {
+	tuples := make([]contracts.FGATuple, 0, len(writes))
+	for _, w := range writes {
+		tuples = append(tuples, contracts.FGATuple{Object: w.Object, Relation: w.Relation, User: w.User})
+	}
+	return tuples
+}
+
+func deleteTuples(deletes []client.ClientTupleKeyWithoutCondition) []contracts.FGATuple {
+	tuples := make([]contracts.FGATuple, 0, len(deletes))
+	for _, d := range deletes {
+		tuples = append(tuples, contracts.FGATuple{Object: d.Object, Relation: d.Relation, User: d.User})
+	}
+	return tuples
 }
 
 func TestApplyUpdateAccessNoChange(t *testing.T) {
@@ -272,7 +352,10 @@ func TestApplyDeleteAccess(t *testing.T) {
 	result, err := apply(newTestWriter(m), `{"object_type":"committee","operation":"delete_access","data":{"uid":"resource-1"}}`)
 
 	require.NoError(t, err)
-	assert.Equal(t, contracts.FGAWriteResult{Changed: true}, result)
+	assert.Equal(t, contracts.FGAWriteResult{
+		Changed: true,
+		Tuples:  []contracts.FGATuple{{User: "user:*", Relation: "viewer", Object: "committee:resource-1"}},
+	}, result)
 	m.AssertExpectations(t)
 }
 
@@ -319,7 +402,8 @@ func TestApplyMemberPut(t *testing.T) {
 			result, err := apply(newTestWriter(m), tt.payload)
 
 			require.NoError(t, err)
-			assert.Equal(t, contracts.FGAWriteResult{Changed: changed}, result)
+			assert.Equal(t, changed, result.Changed)
+			assert.ElementsMatch(t, append(writeTuples(tt.wantWrites), deleteTuples(tt.wantDeletes)...), result.Tuples)
 			m.AssertExpectations(t)
 		})
 	}
@@ -339,7 +423,11 @@ func TestApplyMemberRemove(t *testing.T) {
 			`{"object_type":"past_meeting","operation":"member_remove","data":{"uid":"p1","username":"alice","relations":["host","","invitee"]}}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, contracts.FGAWriteResult{Changed: true}, result)
+		assert.True(t, result.Changed)
+		assert.ElementsMatch(t, []contracts.FGATuple{
+			{User: "user:alice", Relation: "host", Object: "past_meeting:p1"},
+			{User: "user:alice", Relation: "invitee", Object: "past_meeting:p1"},
+		}, result.Tuples)
 		m.AssertExpectations(t)
 	})
 
@@ -360,7 +448,11 @@ func TestApplyMemberRemove(t *testing.T) {
 			`{"object_type":"past_meeting","operation":"member_remove","data":{"uid":"p1","username":"alice"}}`)
 
 		require.NoError(t, err)
-		assert.Equal(t, contracts.FGAWriteResult{Changed: true}, result)
+		assert.True(t, result.Changed)
+		assert.ElementsMatch(t, []contracts.FGATuple{
+			{User: "user:alice", Relation: "host", Object: "past_meeting:p1"},
+			{User: "user:alice", Relation: "attendee", Object: "past_meeting:p1"},
+		}, result.Tuples)
 		m.AssertExpectations(t)
 	})
 }

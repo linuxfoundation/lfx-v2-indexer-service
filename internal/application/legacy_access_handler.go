@@ -65,11 +65,25 @@ func NewLegacyAccessHandler(fga contracts.FGAWriter, cache contracts.FGACache, l
 	}
 }
 
+// EnableScopedInvalidation makes FGA writes invalidate only the cache
+// markers their tuples can affect. Call it before the handler starts.
+func (h *LegacyAccessHandler) EnableScopedInvalidation() {
+	h.fga.scoped = true
+}
+
 // Process applies one delivery and settles it. It never Naks.
 func (h *LegacyAccessHandler) Process(ctx context.Context, delivery contracts.LegacyAccessDelivery) {
 	ctx, cancel := context.WithTimeout(ctx, h.attemptTimeout)
 	defer cancel()
 	outcome, err := h.handle(ctx, delivery.Subject(), delivery.Data())
+	if outcome != legacyAccessTransient {
+		if invErr := h.invalidateAfterRedelivery(ctx, delivery); invErr != nil {
+			if err != nil {
+				invErr = fmt.Errorf("%w; the message was also rejected: %v", invErr, err)
+			}
+			outcome, err = legacyAccessTransient, invErr
+		}
+	}
 	switch outcome {
 	case legacyAccessApplied:
 		if ackErr := delivery.Ack(); ackErr != nil {
@@ -119,6 +133,26 @@ func (h *LegacyAccessHandler) handle(ctx context.Context, subject string, data [
 		return legacyAccessTransient, errLegacyCacheInvalidation
 	}
 	return legacyAccessApplied, nil
+}
+
+// invalidateAfterRedelivery writes the global cache marker after a
+// redelivered message is applied or rejected, as lfx-v2-fga-sync's
+// invalidateAfterRedelivery does on the same consumer. An earlier attempt by
+// either service may have written the tuples and failed to invalidate, so
+// this attempt changes nothing for them and a scoped invalidation would leave
+// their cached answers live. Zero means the delivery count is unknown and is
+// treated as a redelivery. A failed write leaves the message for redelivery.
+func (h *LegacyAccessHandler) invalidateAfterRedelivery(ctx context.Context, delivery contracts.LegacyAccessDelivery) error {
+	if h.fga.cache == nil || delivery.NumDelivered() == 1 {
+		return nil
+	}
+	invCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheInvalidationTimeout)
+	defer cancel()
+	if _, _, err := h.fga.cache.Invalidate(invCtx, contracts.InvalidationMarker{}); err != nil {
+		h.logger.ErrorContext(ctx, "FGA cache invalidation failed after a redelivered legacy access mutation", "error", err.Error())
+		return errLegacyCacheInvalidation
+	}
+	return nil
 }
 
 func (h *LegacyAccessHandler) logFailure(ctx context.Context, delivery contracts.LegacyAccessDelivery, classification string, err error) {

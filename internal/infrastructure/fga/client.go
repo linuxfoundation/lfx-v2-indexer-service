@@ -42,6 +42,7 @@ type fgaClient interface {
 	Read(ctx context.Context, req client.ClientReadRequest, options client.ClientReadOptions) (*client.ClientReadResponse, error)
 	Write(ctx context.Context, req client.ClientWriteRequest, options client.ClientWriteOptions) (*client.ClientWriteResponse, error)
 	BatchCheck(ctx context.Context, req client.ClientBatchCheckRequest, options client.BatchCheckOptions) (*openfga.BatchCheckResponse, error)
+	ReadAuthorizationModel(ctx context.Context) (*openfga.AuthorizationModel, error)
 }
 
 // sdkClient adds the store id to every request, because the id is only known
@@ -122,6 +123,25 @@ func (c *sdkClient) BatchCheck(
 	}
 	options.StoreId = id
 	return c.sdk.BatchCheck(ctx).Body(req).Options(options).Execute()
+}
+
+// ReadAuthorizationModel leaves the model ID unset in options so the SDK
+// reads the one the client was built with.
+func (c *sdkClient) ReadAuthorizationModel(ctx context.Context) (*openfga.AuthorizationModel, error) {
+	id, err := c.currentStoreID()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.sdk.ReadAuthorizationModel(ctx).
+		Options(client.ClientReadAuthorizationModelOptions{StoreId: id}).
+		Execute()
+	if err != nil {
+		return nil, err
+	}
+	if resp.AuthorizationModel == nil {
+		return nil, errors.New("openfga returned no authorization model")
+	}
+	return resp.AuthorizationModel, nil
 }
 
 // findStore returns the id of the one store named name. Several stores with

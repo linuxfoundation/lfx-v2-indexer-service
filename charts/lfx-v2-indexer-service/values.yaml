@@ -402,6 +402,10 @@ cache:
   retryInterval: "30s"
   # bucket is the NATS KV bucket (natskv), shared with lfx-v2-fga-sync
   bucket: fga-sync-cache
+  # invalidationMode is global or scoped (natskv). scoped writes per-type and
+  # per-user markers instead of resetting the whole shared cache; other
+  # backends stay global
+  invalidationMode: global
   # ttl is how long a Valkey entry lives (valkey)
   ttl: "3h"
   valkey:

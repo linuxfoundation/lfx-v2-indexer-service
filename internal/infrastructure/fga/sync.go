@@ -23,13 +23,13 @@ const (
 	relationParent       = "parent"
 )
 
-// syncResult is what syncObjectTuples sent to OpenFGA, how many of the writes
-// OpenFGA skipped as invalid, and the relation keys of user tuples it stored.
+// syncResult is what syncObjectTuples sent to OpenFGA, the writes OpenFGA
+// skipped as invalid, and the relation keys of user tuples it stored.
 type syncResult struct {
-	writes   []client.ClientTupleKey
-	deletes  []client.ClientTupleKeyWithoutCondition
-	skipped  int
-	seedKeys []string
+	writes        []client.ClientTupleKey
+	deletes       []client.ClientTupleKeyWithoutCondition
+	skippedWrites []string
+	seedKeys      []string
 }
 
 // syncObjectTuples makes the tuples on object match relations: it reads the
@@ -71,7 +71,7 @@ func (s tupleStore) syncObjectTuples(
 	if err != nil {
 		return result, err
 	}
-	result.skipped = len(skippedWrites)
+	result.skippedWrites = skippedWrites
 	// A write OpenFGA skipped as invalid was never stored and must not be
 	// seeded as allowed.
 	for _, tupleStr := range skippedWrites {

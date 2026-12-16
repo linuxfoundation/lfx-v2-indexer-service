@@ -213,6 +213,8 @@ spec:
             {{- if eq .Values.cache.backend "natskv" }}
             - name: CACHE_BUCKET
               value: {{ .Values.cache.bucket | quote }}
+            - name: INVALIDATION_MODE
+              value: {{ .Values.cache.invalidationMode | quote }}
             {{- end }}
             {{- if eq .Values.cache.backend "valkey" }}
             - name: CACHE_TTL

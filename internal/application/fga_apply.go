@@ -31,6 +31,9 @@ type fgaApplier struct {
 	fga    contracts.FGAWriter
 	cache  contracts.FGACache
 	logger *slog.Logger
+	// scoped invalidates only the cache markers the written tuples can
+	// affect, when the cache supports it.
+	scoped bool
 }
 
 // apply writes operation and then invalidates the cache. A nil cache means
@@ -58,7 +61,7 @@ func (a fgaApplier) apply(ctx context.Context, objectType string, operation json
 	if err != nil || beforeErr != nil {
 		seedKeys = nil
 	}
-	out.invalidateErr = a.invalidate(ctx, objectType, seedKeys, before)
+	out.invalidateErr = a.invalidate(ctx, objectType, result.Tuples, seedKeys, before)
 	return out
 }
 
@@ -68,14 +71,23 @@ func (a fgaApplier) apply(ctx context.Context, objectType string, operation json
 // when no other writer invalidated since before; a skipped or failed seed
 // costs a cache miss, never a wrong answer.
 func (a fgaApplier) invalidate(
-	ctx context.Context, objectType string, seedKeys []string, before contracts.InvalidationMarker,
+	ctx context.Context, objectType string, tuples []contracts.FGATuple, seedKeys []string, before contracts.InvalidationMarker,
 ) error {
 	logger := logging.FromContext(ctx, a.logger)
 	// Detached so a request that hit its deadline after tuples landed still
 	// invalidates.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheInvalidationTimeout)
 	defer cancel()
-	marker, onlyMine, err := a.cache.Invalidate(ctx, before)
+	var (
+		marker   contracts.InvalidationMarker
+		onlyMine bool
+		err      error
+	)
+	if scoped, ok := a.cache.(contracts.ScopedFGACache); ok && a.scoped {
+		marker, onlyMine, err = scoped.InvalidateTuples(ctx, before, tuples)
+	} else {
+		marker, onlyMine, err = a.cache.Invalidate(ctx, before)
+	}
 	if err != nil {
 		logger.Error("FGA cache invalidation failed after an FGA write", "object_type", objectType, "error", err.Error())
 		return err

@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"time"
 
+	openfga "github.com/openfga/go-sdk"
+
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/domain/contracts"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/pkg/logging"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/pkg/types"
@@ -85,6 +87,20 @@ func (w *Writer) resolveStore(ctx context.Context, c *sdkClient, name string, in
 		case <-timer.C:
 		}
 	}
+}
+
+// ReadAuthorizationModel reads the authorization model the writer pins from
+// its store, waiting for the store lookup while ctx allows.
+func (w *Writer) ReadAuthorizationModel(ctx context.Context) (*openfga.AuthorizationModel, error) {
+	if w.disabled != nil {
+		return nil, w.disabled
+	}
+	select {
+	case <-w.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return w.store.client.ReadAuthorizationModel(ctx)
 }
 
 // Apply applies one fga-sync generic access operation. A payload fga-sync
