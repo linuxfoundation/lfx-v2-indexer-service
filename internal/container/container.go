@@ -26,6 +26,7 @@ import (
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/domain/contracts"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/domain/services"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/auth"
+	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/awssigner"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/cleanup"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/config"
 	"github.com/linuxfoundation/lfx-v2-indexer-service/internal/infrastructure/fga"
@@ -265,13 +266,22 @@ func (c *Container) initializeOpenSearchClients() error {
 		Username:  c.Config.OpenSearch.Username,
 		Password:  c.Config.OpenSearch.Password,
 	}
+	if c.Config.OpenSearch.AWSSigV4 {
+		// The audit client copies this config, so both clients share the signer
+		// and its credentials cache.
+		requestSigner, err := awssigner.New(context.Background(), c.Config.OpenSearch.AWSRegion)
+		if err != nil {
+			return fmt.Errorf("failed to create OpenSearch signer: %w", err)
+		}
+		opensearchConfig.Signer = requestSigner
+	}
 	opensearchClient, err := opensearchgo.NewClient(opensearchConfig)
 	if err != nil {
 		logger.Error("Failed to create OpenSearch client", "url", c.Config.OpenSearch.URL, "error", err.Error())
 		return fmt.Errorf("failed to create OpenSearch client: %w", err)
 	}
 	c.OpenSearchClient = opensearchClient
-	logger.Info("OpenSearch client created", "url", c.Config.OpenSearch.URL)
+	logger.Info("OpenSearch client created", "url", c.Config.OpenSearch.URL, "aws_sigv4", c.Config.OpenSearch.AWSSigV4)
 	if c.Config.Audit.Enabled {
 		auditConfig := opensearchConfig
 		auditConfig.Transport = newOpenSearchHTTPTransport(c.Config.OpenSearch.Timeout)
@@ -392,7 +402,7 @@ func (c *Container) initializeApplication() error {
 		c.Config.NATS.IndexingSubject,
 	)
 	if c.Config.Audit.Enabled {
-		if c.Config.OpenSearch.Username == "" && c.Logger != nil {
+		if c.Config.OpenSearch.Username == "" && !c.Config.OpenSearch.AWSSigV4 && c.Logger != nil {
 			c.Logger.Warn("audited ingestion is running without OpenSearch credentials; the private history and audit delivery indexes are protected only by network access")
 		}
 		if err := storage.VerifyAuditMappings(context.Background(), c.AuditOpenSearchClient, c.Config.OpenSearch.Index, c.Config.OpenSearch.Timeout); err != nil {

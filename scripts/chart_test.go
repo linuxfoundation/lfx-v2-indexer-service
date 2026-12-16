@@ -576,3 +576,46 @@ func TestServiceAccountChart(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenSearchAWSSigV4Chart signs the Deployment and every setup Job: the
+// Jobs run as the IRSA service account and exchange its token through STS
+// before signing curl, and SigV4 cannot be combined with basic auth.
+func TestOpenSearchAWSSigV4Chart(t *testing.T) {
+	jobs := []string{
+		"--set", "opensearch.indexingJob.enabled=true",
+		"--set", "opensearch.history.indexingJob.enabled=true",
+		"--set", "opensearch.auditDelivery.indexingJob.enabled=true",
+		"--set", "opensearch.auditProjectionMappingJob.enabled=true",
+	}
+
+	t.Run("off by default", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, jobs...)
+		require.NoError(t, err, "%s", output)
+		require.NotContains(t, output, "OPENSEARCH_AWS_SIGV4")
+		require.NotContains(t, output, "--aws-sigv4")
+		require.Equal(t, 1, strings.Count(output, "serviceAccountName:"), "only the Deployment sets a service account")
+		require.Equal(t, 4, strings.Count(output, `oscurl() { curl "$@"; }`))
+		require.Equal(t, 4, strings.Count(output, "activeDeadlineSeconds: 260\n"))
+	})
+
+	t.Run("enabled", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, append(jobs, "--set", "opensearch.awsSigV4.enabled=true", "--set", "opensearch.awsSigV4.region=us-west-2")...)
+		require.NoError(t, err, "%s", output)
+		require.Contains(t, output, "- name: OPENSEARCH_AWS_SIGV4\n              value: \"true\"")
+		require.Contains(t, output, "- name: OPENSEARCH_AWS_REGION\n              value: \"us-west-2\"")
+		require.Equal(t, 5, strings.Count(output, "serviceAccountName: lfx-v2-indexer-service\n"), "the Deployment and all four Jobs")
+		require.Equal(t, 4, strings.Count(output, "Action=AssumeRoleWithWebIdentity"))
+		require.Equal(t, 4, strings.Count(output, `--aws-sigv4 "aws:amz:${OS_REGION}:es"`))
+		require.NotContains(t, output, "OPENSEARCH_USERNAME")
+		require.Equal(t, 4, strings.Count(output, "activeDeadlineSeconds: 275\n"), "the deadline covers the STS exchange")
+	})
+
+	t.Run("excludes basic auth", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t,
+			"--set", "opensearch.awsSigV4.enabled=true",
+			"--set", "opensearch.auth.enabled=true",
+			"--set", "opensearch.auth.existingSecret=fixture-runtime")
+		require.Error(t, err)
+		require.Contains(t, output, "mutually exclusive")
+	})
+}

@@ -368,6 +368,8 @@ OPENSEARCH_BATCH_MAX_WAIT=200ms              # Max time to wait before flushing 
 # private audit indexes are protected only by network access; see docs/audit-rollout.md).
 # Set both or neither. Supply OPENSEARCH_USERNAME / OPENSEARCH_PASSWORD from a secret,
 # not source control.
+OPENSEARCH_AWS_SIGV4=false                   # Sign requests with the pod's IRSA role (Amazon OpenSearch Service with fine-grained access control); excludes basic auth; any value that isn't a boolean fails startup
+OPENSEARCH_AWS_REGION=                       # Region to sign for; defaults to AWS_REGION from the default credential chain
 
 # Audited history (disabled by default; see docs/audit-rollout.md)
 AUDIT_ENABLED=false

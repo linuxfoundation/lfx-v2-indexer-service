@@ -16,7 +16,7 @@ spec:
   ttlSecondsAfterFinished: {{ $job.ttlSecondsAfterFinished }}
   backoffLimit: {{ $job.backoffLimit }}
   {{- if $job.activeDeadlineSeconds }}
-  activeDeadlineSeconds: {{ $job.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ include "lfx-v2-indexer-service.jobActiveDeadlineSeconds" (dict "root" . "job" $job) }}
   {{- end }}
   template:
     spec:
@@ -25,6 +25,7 @@ spec:
       # exposing cluster credentials to the third-party curl image.
       automountServiceAccountToken: false
       restartPolicy: {{ $job.restartPolicy }}
+      {{- include "lfx-v2-indexer-service.jobServiceAccount" . | nindent 6 }}
       containers:
         - name: curl
           image: {{ $job.image.repository }}:{{ $job.image.tag }}
@@ -60,6 +61,7 @@ spec:
             - -c
             - |
               set -e
+              {{- include "lfx-v2-indexer-service.oscurl" . | nindent 14 }}
               OPENSEARCH_URL="{{ .Values.opensearch.url | trimSuffix "/" }}"
               INDEX_NAME="{{ .Values.opensearch.index }}"
 
@@ -80,22 +82,23 @@ spec:
               # of (5s curl + 5s sleep) is ~150s, plus up to three 30s follow-up
               # requests below (HEAD, PUT, and a recheck HEAD on a concurrent-
               # create race) is ~240s total, under activeDeadlineSeconds (260s,
-              # see values.yaml).
+              # see values.yaml). With opensearch.awsSigV4 the STS exchange adds
+              # up to 10s and the deadline grows by 15s.
               for i in $(seq 1 15); do
-                curl -sf --connect-timeout 5 --max-time 5 -o /dev/null {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}"${OPENSEARCH_URL}/" && break
+                oscurl -sf --connect-timeout 5 --max-time 5 -o /dev/null "${OPENSEARCH_URL}/" && break
                 echo "waiting for opensearch at ${OPENSEARCH_URL} (${i}/15)"
                 sleep 5
               done
 
               # Check if index already exists
-              HTTP_CODE=$(curl -s --connect-timeout 5 --max-time 30 -o /dev/null -w "%{http_code}" {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}--head "${OPENSEARCH_URL}/${INDEX_NAME}")
+              HTTP_CODE=$(oscurl -s --connect-timeout 5 --max-time 30 -o /dev/null -w "%{http_code}" --head "${OPENSEARCH_URL}/${INDEX_NAME}")
 
               if [ "$HTTP_CODE" = "200" ]; then
                 echo "Index '${INDEX_NAME}' already exists, skipping creation"
                 exit 0
               elif [ "$HTTP_CODE" = "404" ]; then
                 echo "Index '${INDEX_NAME}' does not exist, creating..."
-                if curl -f --connect-timeout 5 --max-time 30 {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}-X PUT "${OPENSEARCH_URL}/${INDEX_NAME}" \
+                if oscurl -f --connect-timeout 5 --max-time 30 -X PUT "${OPENSEARCH_URL}/${INDEX_NAME}" \
                   -H 'Content-Type: application/json' \
                   -d @/tmp/resources-index.json; then
                   echo "Index '${INDEX_NAME}' created successfully"
@@ -105,7 +108,7 @@ spec:
                   # case OpenSearch returns resource_already_exists_exception
                   # and this curl fails even though the desired index now
                   # exists. Recheck before treating it as a real failure.
-                  RECHECK_CODE=$(curl -s --connect-timeout 5 --max-time 30 -o /dev/null -w "%{http_code}" {{ if .Values.opensearch.auth.enabled }}-u "${OPENSEARCH_USERNAME}:${OPENSEARCH_PASSWORD}" {{ end }}--head "${OPENSEARCH_URL}/${INDEX_NAME}")
+                  RECHECK_CODE=$(oscurl -s --connect-timeout 5 --max-time 30 -o /dev/null -w "%{http_code}" --head "${OPENSEARCH_URL}/${INDEX_NAME}")
                   if [ "$RECHECK_CODE" = "200" ]; then
                     echo "Index '${INDEX_NAME}' already exists (created concurrently), treating as success"
                   else
