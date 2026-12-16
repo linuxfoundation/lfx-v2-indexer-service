@@ -1369,6 +1369,17 @@ func TestNATSKV_AnnounceModel(t *testing.T) {
 		assert.True(t, flushed)
 		assert.Equal(t, testModelB, modelMarkerValue(t, w))
 	})
+
+	t.Run("a flush before losing the marker to the same model is still reported", func(t *testing.T) {
+		c, w := newScopedWriteStore(t, testModelB)
+		setModelMarker(t, w, testModelA)
+		w.failPut = loseFirstMarkerUpdate(t, w, testModelB)
+		flushed, err := c.announceModel(testContext(t), testModelB)
+		require.NoError(t, err)
+		assert.True(t, flushed, "the caller schedules the follow-up flush only when one was reported")
+		assert.True(t, w.written(InvalidationKey))
+		assert.Equal(t, testModelB, modelMarkerValue(t, w))
+	})
 }
 
 // errReplicatedConflict is the error nats.go returns for a lost Update on a

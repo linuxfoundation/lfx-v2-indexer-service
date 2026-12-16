@@ -412,7 +412,7 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 				continue
 			}
 			// A failed refresh is not fatal: the marker still names this model.
-			return false, nil
+			return flushed, nil
 		default:
 			writeMarker = func() error {
 				_, e := kv.Update(ctx, ModelMarkerKey, []byte(modelID), entry.Revision())
@@ -420,8 +420,9 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 			}
 		}
 		if flushErr := invalidateGlobally(ctx, kv); flushErr != nil {
-			return false, fmt.Errorf("error flushing the cache for the model announcement: %w", flushErr)
+			return flushed, fmt.Errorf("error flushing the cache for the model announcement: %w", flushErr)
 		}
+		flushed = true
 		putErr := writeMarker()
 		if isRevisionConflict(putErr) {
 			continue // another replica announced first; read it again
@@ -431,7 +432,7 @@ func (s *natsKVStore) announceModel(ctx context.Context, modelID string) (flushe
 		}
 		return true, nil
 	}
-	return false, errors.New("model marker kept changing while announcing the model")
+	return flushed, errors.New("model marker kept changing while announcing the model")
 }
 
 // renewModelMarker renews inv.model's TTL while it still names modelID, as
