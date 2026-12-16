@@ -591,9 +591,9 @@ invalidates as fga-sync's scoped mode does: from the authorization model it
 writes only the type markers (`inv.t.<type>`) and user markers
 (`inv.u.<type>.<user>`) that a write's tuples can change, and leaves `inv`
 alone. Scoped mode needs the FGA writer (`OPENFGA_API_URL` and
-`OPENFGA_STORE_ID`). Set `OPENFGA_AUTH_MODEL_ID` as well: without it the
-indexer neither announces nor checks `inv.model`, so the guard against
-replicas on another model is off. Like fga-sync, each replica renews
+`OPENFGA_STORE_ID`) and `OPENFGA_AUTH_MODEL_ID`: the model graph is read by
+that ID, so without it the graph cannot load and the indexer keeps
+invalidating globally. Like fga-sync, each replica renews
 `inv.model` hourly while it names the replica's model, so the marker outlives
 the bucket TTL after fga-sync stops running.
 

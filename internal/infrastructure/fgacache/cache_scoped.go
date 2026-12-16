@@ -83,7 +83,7 @@ func (c *Cache) EnableScopedInvalidation(ctx context.Context, reader Authorizati
 	}
 	err := c.announceModel(ctx)
 	if c.scoped.modelID != "" && (err == nil || errors.Is(err, errOutdatedModel)) {
-		go c.keepModelMarkerAlive(modelMarkerKeepAliveInterval)
+		c.workers.Go(func() { c.keepModelMarkerAlive(modelMarkerKeepAliveInterval) })
 	}
 	if err != nil {
 		if errors.Is(err, errOutdatedModel) {
@@ -126,7 +126,8 @@ func (c *Cache) announceModel(ctx context.Context) error {
 		cancel()
 		if err == nil {
 			if flushed {
-				go c.followUpFlush(modelFollowUpDelay, modelAnnounceRetryDelay)
+				delay, retryDelay := modelFollowUpDelay, modelAnnounceRetryDelay
+				c.workers.Go(func() { c.followUpFlush(delay, retryDelay) })
 			}
 			return nil
 		}

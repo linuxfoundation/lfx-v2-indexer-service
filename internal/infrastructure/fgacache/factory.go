@@ -6,6 +6,7 @@ package fgacache
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -32,7 +33,10 @@ type Cache struct {
 	// background is canceled by Close and bounds the follow-up flush.
 	background context.Context
 	stop       context.CancelFunc
-	metrics    *cacheMetrics
+	// workers tracks the follow-up flush and the model-marker keep-alive, so
+	// Close returns only after neither can write again.
+	workers sync.WaitGroup
+	metrics *cacheMetrics
 }
 
 // Close stops the cache's background work.
@@ -40,6 +44,7 @@ func (c *Cache) Close() {
 	if c.stop != nil {
 		c.stop()
 	}
+	c.workers.Wait()
 	c.close()
 }
 

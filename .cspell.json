@@ -6,6 +6,7 @@
     "lfxv",
     "linuxfoundation"
   ],
+  "ignoreRegExpList": ["\\b[0-7][0-9A-HJKMNP-TV-Z]{25}\\b"],
   "flagWords": [],
   "ignorePaths": [
     ".cspell.json",
