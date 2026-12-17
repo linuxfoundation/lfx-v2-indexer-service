@@ -619,3 +619,114 @@ func TestOpenSearchAWSSigV4Chart(t *testing.T) {
 		require.Contains(t, output, "mutually exclusive")
 	})
 }
+
+// nameFoldingJobDocument returns the rendered manifest from one template file.
+func nameFoldingJobDocument(t *testing.T, output, file string) string {
+	t.Helper()
+	for _, part := range strings.Split(output, "\n# Source:") {
+		if strings.Contains(part, "/templates/"+file+"\n") && strings.Contains(part, "kind: Job") {
+			return part
+		}
+	}
+	return ""
+}
+
+// decodeEmbeddedJSON decodes every base64 body a setup Job echoes into a file.
+func decodeEmbeddedJSON(t *testing.T, document string) []any {
+	t.Helper()
+	var bodies []any
+	for _, match := range regexp.MustCompile(`echo ["']([A-Za-z0-9+/=]+)["'] \| base64 -d`).FindAllStringSubmatch(document, -1) {
+		decoded, err := base64.StdEncoding.DecodeString(match[1])
+		require.NoError(t, err)
+		var body any
+		require.NoError(t, json.Unmarshal(decoded, &body))
+		bodies = append(bodies, body)
+	}
+	return bodies
+}
+
+func readChartJSON(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile("../charts/lfx-v2-indexer-service/files/" + name)
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	return body
+}
+
+// TestNameFoldingChart keeps the accent-folding migration Job opt-in, ordered
+// after index creation and the audit mapping, on the setup Jobs' credentials,
+// and in agreement with the create-index body new installs receive.
+func TestNameFoldingChart(t *testing.T) {
+	settings := readChartJSON(t, "opensearch-name-folding-settings.json")
+	mapping := readChartJSON(t, "opensearch-name-folding-mapping.json")
+	enabled := []string{"--set", "opensearch.indexingJob.enabled=true", "--set", "opensearch.nameFoldingMigrationJob.enabled=true"}
+
+	t.Run("off by default", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, "--set", "opensearch.indexingJob.enabled=true")
+		require.NoError(t, err, "%s", output)
+		require.Empty(t, nameFoldingJobDocument(t, output, "name-folding-migration-job.yaml"))
+		require.NotContains(t, output, "-name-folding")
+	})
+
+	t.Run("enabled", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, append(enabled, "--set", "opensearch.nameFoldingMigrationJob.backfillRequestsPerSecond=250")...)
+		require.NoError(t, err, "%s", output)
+		document := nameFoldingJobDocument(t, output, "name-folding-migration-job.yaml")
+		require.NotEmpty(t, document)
+		require.Contains(t, document, "name: fixture-name-folding\n")
+		require.Contains(t, document, `"helm.sh/hook": pre-install,pre-upgrade`)
+		require.Contains(t, document, `"helm.sh/hook-weight": "3"`)
+		require.Contains(t, document, "automountServiceAccountToken: false")
+		require.Contains(t, document, "activeDeadlineSeconds: 260\n")
+		require.Contains(t, document, `oscurl() { curl "$@"; }`)
+		require.Contains(t, document, "trap 'oscurl")
+		require.Contains(t, document, "requests_per_second=250&")
+		require.Contains(t, document, `"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]`)
+		require.Equal(t, []any{settings, mapping}, decodeEmbeddedJSON(t, document), "the Job applies the chart's settings and mapping files")
+	})
+
+	t.Run("create-index body matches the migration files", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, enabled...)
+		require.NoError(t, err, "%s", output)
+		bodies := decodeEmbeddedJSON(t, nameFoldingJobDocument(t, output, "job.yaml"))
+		require.Len(t, bodies, 1)
+		var create struct {
+			Settings struct {
+				Index struct {
+					Analysis any `json:"analysis"`
+				} `json:"index"`
+			} `json:"settings"`
+			Mappings struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"mappings"`
+		}
+		raw, err := json.Marshal(bodies[0])
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &create))
+		require.Equal(t, settings["analysis"], create.Settings.Index.Analysis)
+		require.Equal(t, mapping["properties"].(map[string]any)["name_and_aliases"], create.Mappings.Properties["name_and_aliases"])
+	})
+
+	t.Run("auth requires a provisioning Secret", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, append(enabled, "--set", "opensearch.auth.enabled=true", "--set", "opensearch.auth.existingSecret=fixture-runtime")...)
+		require.Error(t, err)
+		require.Contains(t, output, "provisioningSecret")
+
+		output, err = renderIndexerChartArgs(t, append(enabled, "--set", "opensearch.auth.enabled=true",
+			"--set", "opensearch.auth.existingSecret=fixture-runtime", "--set", "opensearch.auth.provisioningSecret=fixture-provisioner")...)
+		require.NoError(t, err, "%s", output)
+		document := nameFoldingJobDocument(t, output, "name-folding-migration-job.yaml")
+		require.Equal(t, 2, strings.Count(document, "name: fixture-provisioner\n"))
+		require.NotContains(t, document, "fixture-runtime")
+	})
+
+	t.Run("AWS SigV4", func(t *testing.T) {
+		output, err := renderIndexerChartArgs(t, append(enabled, "--set", "opensearch.awsSigV4.enabled=true", "--set", "opensearch.awsSigV4.region=us-west-2")...)
+		require.NoError(t, err, "%s", output)
+		document := nameFoldingJobDocument(t, output, "name-folding-migration-job.yaml")
+		require.Contains(t, document, "serviceAccountName: lfx-v2-indexer-service\n")
+		require.Contains(t, document, `--aws-sigv4 "aws:amz:${OS_REGION}:es"`)
+		require.Contains(t, document, "activeDeadlineSeconds: 275\n")
+	})
+}

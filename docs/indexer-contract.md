@@ -273,7 +273,7 @@ document. The stored `object_ref` and resource ID remain unchanged.
 | `object_id` | `IndexingConfig.ObjectID` | UUID lookup |
 | `parent_refs` | `IndexingConfig.ParentRefs` | Hierarchy navigation |
 | `sort_name` | `IndexingConfig.SortName` | Sorting results |
-| `name_and_aliases` | `IndexingConfig.NameAndAliases` | Typeahead search field |
+| `name_and_aliases` | `IndexingConfig.NameAndAliases` | Typeahead search field; its `name_and_aliases.folded` subfield (`name_folding` analyzer: `standard` tokenizer, `lowercase`, `asciifolding`) makes name search ignore accents |
 | `tags` | top-level envelope `Tags` plus `IndexingConfig.Tags` | Exact-match filtering |
 | `fulltext` | `IndexingConfig.Fulltext` | Free-text search blob |
 | `contacts` | `IndexingConfig.Contacts` | Contact search/display metadata |
@@ -742,6 +742,56 @@ case types.Drop:
     // drop the row and alert; err carries the reply
 }
 ```
+
+## Accent-insensitive name search migration
+
+New `resources` indexes get the `name_folding` analyzer and the
+`name_and_aliases.folded` subfield from the create-index body
+(`files/opensearch-resources-index.json.tpl`). An existing index gets them from
+the `<release>-name-folding` pre-install/pre-upgrade hook Job (weight 3, after
+index creation and the audit mapping), enabled per environment with
+`opensearch.nameFoldingMigrationJob.enabled: true`. The analyzer and mapping
+live in `files/opensearch-name-folding-settings.json` and
+`files/opensearch-name-folding-mapping.json`; `TestNameFoldingChart` fails if
+the create-index body drifts from them.
+
+The Job is idempotent and runs, in order:
+
+1. **Analyzer.** When `GET <index>` shows no `name_folding` analyzer, it closes
+   the index, adds the analyzer with `PUT <index>/_settings`, reopens it and
+   waits for yellow health. While the index is closed (a few seconds) searches
+   fail and index writes are rejected; JetStream messages are NAKed and
+   redelivered, and core-NATS request/reply indexing returns errors to its
+   publishers. A shell trap reopens the index if any step fails or the Job is
+   terminated. Once the analyzer exists, reruns never close the index.
+2. **Mapping.** `PUT <index>/_mapping` adds `name_and_aliases.folded`.
+3. **Backfill.** An asynchronous `_update_by_query`
+   (`conflicts=proceed`, `slices=auto`, throttled by
+   `opensearch.nameFoldingMigrationJob.backfillRequestsPerSecond`, default
+   1000) rewrites only documents that have `name_and_aliases` but no
+   `name_and_aliases.folded`. The Job log prints only the task ID.
+
+On a domain with fine-grained access control, the setup identity needs
+`indices:admin/close*`, `indices:admin/open`, `indices:admin/settings/update`
+and `cluster:monitor/health` beyond the permissions the other setup Jobs use.
+
+Operating it:
+
+- **Monitor:** `GET _tasks/<task-id>` until `completed: true`; check the
+  `response.failures` array. A count of documents still to backfill:
+  `GET <index>/_count` with
+  `{"query":{"bool":{"filter":[{"exists":{"field":"name_and_aliases"}}],"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]}}}`.
+- **Cancel:** `POST _tasks/<task-id>/_cancel`. Rerunning the Job (another
+  `helm upgrade`, or the same `_update_by_query` by hand) resumes, because it
+  only selects documents still missing the subfield.
+- **Recover a closed index:** if a Job failed and the trap could not reopen
+  the index (for example the pod was killed), `POST <index>/_open` and then
+  `GET _cluster/health/<index>?wait_for_status=yellow&timeout=60s`.
+- **Rollout:** dev first, then staging and prod once the indexer chart and
+  the query-service release carrying the folded fields are deployed there;
+  enable prod in a low-traffic window. The query service may deploy before the
+  migration: querying the folded fields on an index without them returns the
+  original-field matches without an error.
 
 ## Schema Evolution Policy
 
