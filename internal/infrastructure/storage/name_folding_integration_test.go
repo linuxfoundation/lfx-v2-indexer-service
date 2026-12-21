@@ -130,10 +130,16 @@ func TestNameFolding_FreshIndex(t *testing.T) {
 	body, err := json.Marshal(map[string]any{"settings": map[string]any{"index": settings}, "mappings": mapping})
 	require.NoError(t, err)
 	index := createNameFoldingIndex(t, endpoint, body)
-	indexNameFoldingDocs(t, endpoint, index, map[string]string{"person": "Andrej Kiripolský", "other": "Andrea Kirk"})
+	indexNameFoldingDocs(t, endpoint, index, map[string]string{
+		"person": "Andrej Kiripolský", "other": "Andrea Kirk",
+		"decomposed": "Jose\u0301 Nu\u0301n\u0303ez", // letters followed by separate combining accents
+	})
 
 	for _, query := range []string{"Andrej Kiripolsky", "andrej kiripolsky", "Kiripolsky", "Kiripol", "Andrej Kiripolský"} {
 		require.Equal(t, []string{"person"}, searchNames(t, endpoint, index, query), query)
+	}
+	for _, query := range []string{"jose nunez", "José Núñez", "Jose\u0301 Nu\u0301n\u0303ez"} {
+		require.Equal(t, []string{"decomposed"}, searchNames(t, endpoint, index, query), query)
 	}
 	require.Zero(t, countUnfolded(t, endpoint, index), "fresh documents get the folded subfield at index time")
 }

@@ -22,6 +22,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: {{ $job.restartPolicy }}
+      # The shell runs its reopen trap only after the current request returns (up
+      # to 20s), and the reopen itself can take 20s, so allow more than the 30s default.
+      terminationGracePeriodSeconds: 60
       {{- include "lfx-v2-indexer-service.jobServiceAccount" . | nindent 6 }}
       containers:
         - name: migrate-name-folding
@@ -58,7 +61,9 @@ spec:
               OPENSEARCH_URL="{{ .Values.opensearch.url | trimSuffix "/" }}"
               INDEX_NAME="{{ .Values.opensearch.index }}"
               URL="${OPENSEARCH_URL}/${INDEX_NAME}"
-              for i in $(seq 1 15); do
+              # One attempt is bounded to 230s (8 x 10s of readiness checks plus the
+              # request limits below), within activeDeadlineSeconds (260s).
+              for i in $(seq 1 8); do
                 CODE=$(oscurl -s --connect-timeout 5 --max-time 5 -o /dev/null -w '%{http_code}' --head "${URL}") || CODE=000
                 if [ "${CODE}" = '200' ]; then
                   break
@@ -74,32 +79,36 @@ spec:
               # the close entirely once the analyzer exists, so reruns never
               # take the index offline. GET <index> (indices:admin/get) is used
               # rather than GET <index>/_settings to need no extra permission.
-              ANALYZER=$(oscurl -sf --connect-timeout 5 --max-time 30 "${URL}?filter_path=*.settings.index.analysis.analyzer.name_folding")
+              ANALYZER=$(oscurl -sf --connect-timeout 5 --max-time 10 "${URL}?filter_path=*.settings.index.analysis.analyzer.name_folding")
+              # Reopen the index however the next steps end, including a failed
+              # settings update or the Job being terminated.
+              reopen() { oscurl -s --connect-timeout 5 --max-time 20 -X POST "${URL}/_open" -o /dev/null || true; }
+              trap reopen EXIT
+              trap 'exit 1' INT TERM
               case "${ANALYZER}" in
                 *name_folding*)
                   echo 'name_folding analyzer already present'
                   ;;
                 *)
-                  # Reopen the index however this step ends, including a
-                  # failed settings update or the Job being terminated.
-                  trap 'oscurl -s --connect-timeout 5 --max-time 30 -X POST "${URL}/_open" -o /dev/null || true' EXIT INT TERM
-                  oscurl -sf --connect-timeout 5 --max-time 30 -X POST "${URL}/_close" -o /dev/null
+                  oscurl -sf --connect-timeout 5 --max-time 20 -X POST "${URL}/_close" -o /dev/null
                   echo "Closed index '${INDEX_NAME}' to add the name_folding analyzer"
-                  oscurl -sf --connect-timeout 5 --max-time 30 -X PUT "${URL}/_settings" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-settings.json -o /dev/null
-                  oscurl -sf --connect-timeout 5 --max-time 30 -X POST "${URL}/_open" -o /dev/null
-                  trap - EXIT INT TERM
-                  echo "Reopened index '${INDEX_NAME}' with the name_folding analyzer"
-                  oscurl -sf --connect-timeout 5 --max-time 40 "${OPENSEARCH_URL}/_cluster/health/${INDEX_NAME}?wait_for_status=yellow&timeout=30s" -o /dev/null
+                  oscurl -sf --connect-timeout 5 --max-time 20 -X PUT "${URL}/_settings" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-settings.json -o /dev/null
                   ;;
               esac
+              # Open on every run: an earlier attempt may have added the analyzer
+              # and died before reopening. This does nothing to an open index.
+              oscurl -sf --connect-timeout 5 --max-time 20 -X POST "${URL}/_open" -o /dev/null
+              trap - EXIT INT TERM
+              oscurl -sf --connect-timeout 5 --max-time 40 "${OPENSEARCH_URL}/_cluster/health/${INDEX_NAME}?wait_for_status=yellow&timeout=30s" -o /dev/null
+              echo "Index '${INDEX_NAME}' is open with the name_folding analyzer"
 
-              oscurl -sf --connect-timeout 5 --max-time 30 -X PUT "${URL}/_mapping" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-mapping.json -o /dev/null
+              oscurl -sf --connect-timeout 5 --max-time 20 -X PUT "${URL}/_mapping" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-mapping.json -o /dev/null
               echo 'Applied the name_and_aliases.folded mapping'
 
               # Backfill only documents still missing the subfield, so a rerun
               # resumes rather than repeats. Print only the task ID, never
               # document content.
-              TASK=$(oscurl -sf --connect-timeout 5 --max-time 30 -X POST \
+              TASK=$(oscurl -sf --connect-timeout 5 --max-time 20 -X POST \
                 "${URL}/_update_by_query?conflicts=proceed&wait_for_completion=false&slices=auto&requests_per_second={{ $migration.backfillRequestsPerSecond }}&filter_path=task" \
                 -H 'Content-Type: application/json' \
                 -d '{"query":{"bool":{"filter":[{"exists":{"field":"name_and_aliases"}}],"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]}}}')

@@ -7,11 +7,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -654,6 +658,27 @@ func readChartJSON(t *testing.T, name string) map[string]any {
 	return body
 }
 
+// nameFoldingAttemptSeconds adds up one attempt's readiness checks and request
+// limits, leaving out the reopen trap, which runs in the termination grace period.
+func nameFoldingAttemptSeconds(t *testing.T, document string) int {
+	t.Helper()
+	attempts := regexp.MustCompile(`seq 1 (\d+)`).FindStringSubmatch(document)
+	require.Len(t, attempts, 2)
+	total, err := strconv.Atoi(attempts[1])
+	require.NoError(t, err)
+	total *= 10 // --max-time 5 plus sleep 5
+	for _, line := range strings.Split(document, "\n") {
+		match := regexp.MustCompile(`--max-time (\d+)`).FindStringSubmatch(line)
+		if match == nil || strings.Contains(line, "--head") || strings.Contains(line, "reopen()") {
+			continue
+		}
+		seconds, err := strconv.Atoi(match[1])
+		require.NoError(t, err)
+		total += seconds
+	}
+	return total
+}
+
 // TestNameFoldingChart keeps the accent-folding migration Job opt-in, ordered
 // after index creation and the audit mapping, on the setup Jobs' credentials,
 // and in agreement with the create-index body new installs receive.
@@ -680,7 +705,8 @@ func TestNameFoldingChart(t *testing.T) {
 		require.Contains(t, document, "automountServiceAccountToken: false")
 		require.Contains(t, document, "activeDeadlineSeconds: 260\n")
 		require.Contains(t, document, `oscurl() { curl "$@"; }`)
-		require.Contains(t, document, "trap 'oscurl")
+		require.Contains(t, document, "terminationGracePeriodSeconds: 60\n")
+		require.LessOrEqual(t, nameFoldingAttemptSeconds(t, document), 260, "one attempt fits activeDeadlineSeconds")
 		require.Contains(t, document, "requests_per_second=250&")
 		require.Contains(t, document, `"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]`)
 		require.Equal(t, []any{settings, mapping}, decodeEmbeddedJSON(t, document), "the Job applies the chart's settings and mapping files")
@@ -728,5 +754,134 @@ func TestNameFoldingChart(t *testing.T) {
 		require.Contains(t, document, "serviceAccountName: lfx-v2-indexer-service\n")
 		require.Contains(t, document, `--aws-sigv4 "aws:amz:${OS_REGION}:es"`)
 		require.Contains(t, document, "activeDeadlineSeconds: 275\n")
+	})
+}
+
+// fakeNameFoldingIndex answers the migration script's requests for one index
+// and records them, apart from the readiness checks.
+type fakeNameFoldingIndex struct {
+	mu           sync.Mutex
+	closed       bool
+	analyzer     bool
+	failSettings bool
+	onSettings   func()
+	requests     []string
+}
+
+func (f *fakeNameFoldingIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		return
+	}
+	if r.URL.Path == "/fixture/_settings" && f.onSettings != nil {
+		f.onSettings()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	body := "{}"
+	switch r.URL.Path {
+	case "/fixture":
+		if f.analyzer {
+			body = `{"fixture":{"settings":{"index":{"analysis":{"analyzer":{"name_folding":{}}}}}}}`
+		}
+	case "/fixture/_close":
+		f.closed = true
+	case "/fixture/_settings":
+		if f.failSettings || !f.closed {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.analyzer = true
+	case "/fixture/_open":
+		f.closed = false
+	}
+	_, _ = io.WriteString(w, body)
+}
+
+// TestNameFoldingMigrationScript runs the rendered Job script and checks that
+// every way it can end leaves the index open, and that reruns never close it.
+func TestNameFoldingMigrationScript(t *testing.T) {
+	for _, tool := range []string{"sh", "curl", "base64"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("requires %s", tool)
+		}
+	}
+	const (
+		get, closeIndex, settings, open = "GET /fixture", "POST /fixture/_close", "PUT /fixture/_settings", "POST /fixture/_open"
+		health, mapping, backfill       = "GET /_cluster/health/fixture", "PUT /fixture/_mapping", "POST /fixture/_update_by_query"
+	)
+	command := func(t *testing.T, index *fakeNameFoldingIndex) *exec.Cmd {
+		t.Helper()
+		server := httptest.NewServer(index)
+		t.Cleanup(server.Close)
+		output, err := renderIndexerChartArgs(t, "--set", "opensearch.nameFoldingMigrationJob.enabled=true",
+			"--set", "opensearch.url="+server.URL, "--set", "opensearch.index=fixture")
+		require.NoError(t, err, "%s", output)
+		_, manifest, found := strings.Cut(nameFoldingJobDocument(t, output, "name-folding-migration-job.yaml"), "\n")
+		require.True(t, found)
+		var job struct {
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers []struct {
+							Command []string `yaml:"command"`
+						} `yaml:"containers"`
+					} `yaml:"spec"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(manifest), &job))
+		require.Len(t, job.Spec.Template.Spec.Containers, 1)
+		args := job.Spec.Template.Spec.Containers[0].Command
+		require.Len(t, args, 3)
+		return exec.Command(args[0], args[1:]...)
+	}
+
+	t.Run("adds the analyzer, then reruns without closing", func(t *testing.T) {
+		index := &fakeNameFoldingIndex{}
+		output, err := command(t, index).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Equal(t, []string{get, closeIndex, settings, open, health, mapping, backfill}, index.requests)
+		require.False(t, index.closed)
+
+		index.requests = nil
+		output, err = command(t, index).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Equal(t, []string{get, open, health, mapping, backfill}, index.requests)
+	})
+
+	t.Run("recovers an index left closed with the analyzer", func(t *testing.T) {
+		index := &fakeNameFoldingIndex{closed: true, analyzer: true}
+		output, err := command(t, index).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Equal(t, []string{get, open, health, mapping, backfill}, index.requests)
+		require.False(t, index.closed)
+	})
+
+	t.Run("reopens after a failed settings update", func(t *testing.T) {
+		index := &fakeNameFoldingIndex{failSettings: true}
+		output, err := command(t, index).CombinedOutput()
+		require.Error(t, err, "%s", output)
+		require.Equal(t, []string{get, closeIndex, settings, open}, index.requests)
+		require.False(t, index.closed)
+	})
+
+	t.Run("reopens when terminated while closed", func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		index := &fakeNameFoldingIndex{onSettings: func() { close(started); <-release }}
+		cmd := command(t, index)
+		require.NoError(t, cmd.Start())
+		select {
+		case <-started:
+		case <-time.After(30 * time.Second):
+			close(release)
+			_ = cmd.Process.Kill()
+			t.Fatal("the script never updated the settings")
+		}
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		close(release)
+		require.Error(t, cmd.Wait())
+		require.Equal(t, []string{get, closeIndex, settings, open}, index.requests)
+		require.False(t, index.closed)
 	})
 }
