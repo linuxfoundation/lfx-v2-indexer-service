@@ -767,7 +767,8 @@ type fakeNameFoldingIndex struct {
 	closed       bool
 	analyzer     bool
 	failSettings bool
-	runningTask  string // description of a running by-query task, if any
+	backfillTag  string // X-Opaque-Id of the last backfill request
+	runningTag   string // X-Opaque-Id of a running by-query task, if any
 	onSettings   func()
 	requests     []string
 }
@@ -799,9 +800,11 @@ func (f *fakeNameFoldingIndex) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	case "/fixture/_open":
 		f.closed = false
 	case "/_tasks":
-		if f.runningTask != "" {
-			body = fmt.Sprintf(`{"nodes":{"n":{"tasks":{"n:1":{"description":%q}}}}}`, f.runningTask)
+		if f.runningTag != "" {
+			body = fmt.Sprintf(`{"nodes":{"n":{"tasks":{"n:1":{"headers":{"X-Opaque-Id":%q}}}}}}`, f.runningTag)
 		}
+	case "/fixture/_update_by_query":
+		f.backfillTag = r.Header.Get("X-Opaque-Id")
 	}
 	_, _ = io.WriteString(w, body)
 }
@@ -881,19 +884,26 @@ func TestNameFoldingMigrationScript(t *testing.T) {
 		require.False(t, closed)
 	})
 
-	t.Run("starts a backfill only when none is running on the index", func(t *testing.T) {
-		for description, want := range map[string][]string{
-			"update-by-query [fixture]":       {get, open, health, mapping, tasks},
-			"update-by-query [fixture-other]": {get, open, health, mapping, tasks, backfill},
-			"delete-by-query [fixture]":       {get, open, health, mapping, tasks, backfill},
+	t.Run("starts a backfill only when its own is not running", func(t *testing.T) {
+		index := &fakeNameFoldingIndex{analyzer: true}
+		output, err := command(t, index).CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		index.mu.Lock()
+		own := index.backfillTag
+		index.mu.Unlock()
+		require.Equal(t, "name-folding-backfill-fixture", own)
+
+		for tag, want := range map[string][]string{
+			own:              {get, open, health, mapping, tasks},
+			own + "-other":   {get, open, health, mapping, tasks, backfill},
+			"another-caller": {get, open, health, mapping, tasks, backfill},
 		} {
-			index := &fakeNameFoldingIndex{analyzer: true, runningTask: description}
+			index := &fakeNameFoldingIndex{analyzer: true, runningTag: tag}
 			output, err := command(t, index).CombinedOutput()
 			require.NoError(t, err, "%s", output)
 			requests, closed := index.observed()
-			require.Equal(t, want, requests, description)
+			require.Equal(t, want, requests, tag)
 			require.False(t, closed)
-			require.NotContains(t, string(output), description, "the log never repeats task descriptions")
 		}
 	})
 

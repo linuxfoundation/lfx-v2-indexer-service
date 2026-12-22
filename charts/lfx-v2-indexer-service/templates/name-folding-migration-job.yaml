@@ -108,11 +108,12 @@ spec:
               echo 'Applied the name_and_aliases.folded mapping'
 
               # A second backfill would rewrite the same documents and double the
-              # load, so leave a running one alone. Never print the response: task
-              # descriptions can contain other callers' scripts.
-              RUNNING=$(oscurl -sf --connect-timeout 5 --max-time 10 "${OPENSEARCH_URL}/_tasks?actions=*byquery&detailed=true&filter_path=nodes.*.tasks.*.description")
+              # load, so leave a running one alone. The X-Opaque-Id tag tells it
+              # apart from any other by-query task on the index.
+              BACKFILL_TAG="name-folding-backfill-${INDEX_NAME}"
+              RUNNING=$(oscurl -sf --connect-timeout 5 --max-time 10 "${OPENSEARCH_URL}/_tasks?actions=*byquery&detailed=true&filter_path=nodes.*.tasks.*.headers")
               case "${RUNNING}" in
-                *"update-by-query [${INDEX_NAME}]"*)
+                *"\"${BACKFILL_TAG}\""*)
                   echo 'A backfill is already running on this index; not starting another'
                   exit 0
                   ;;
@@ -123,7 +124,7 @@ spec:
               # document content.
               TASK=$(oscurl -sf --connect-timeout 5 --max-time 20 -X POST \
                 "${URL}/_update_by_query?conflicts=proceed&wait_for_completion=false&slices=auto&requests_per_second={{ $migration.backfillRequestsPerSecond }}&filter_path=task" \
-                -H 'Content-Type: application/json' \
+                -H 'Content-Type: application/json' -H "X-Opaque-Id: ${BACKFILL_TAG}" \
                 -d '{"query":{"bool":{"filter":[{"exists":{"field":"name_and_aliases"}}],"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]}}}')
               echo "Started the name_and_aliases.folded backfill: ${TASK}"
 {{- end }}

@@ -768,9 +768,9 @@ The Job can be rerun safely and runs, in order:
    (`conflicts=proceed`, `slices=auto`, throttled by
    `opensearch.nameFoldingMigrationJob.backfillRequestsPerSecond`, default
    1000) rewrites only documents that have `name_and_aliases` but no
-   `name_and_aliases.folded`. The Job log prints only the task ID. When a
-   backfill is already running on the index, the Job succeeds without starting
-   another.
+   `name_and_aliases.folded`. The Job log prints only the task ID. The
+   task carries the `X-Opaque-Id` header `name-folding-backfill-<index>`. While
+   a task with that tag is running, the Job succeeds without starting another.
 
 **While the index is closed**, searches fail and index writes are rejected.
 Core-NATS request/reply indexing returns errors to its publishers. JetStream
@@ -804,10 +804,16 @@ Operating it:
   optional elsewhere. Before the upgrade, run
   `nats consumer pause index-events indexer-consumer 30m` (NATS 2.11 or later).
   JetStream messages then wait in the stream without using delivery attempts, and
-  the consumer stays paused if a pod restarts. Once the Job log reports the index
-  open, run `nats consumer resume index-events indexer-consumer`; otherwise it
-  resumes when the 30 minutes end. Index updates are delayed while it is paused,
-  and request/reply publishers still get errors and must retry. Do not scale the
+  the consumer stays paused if a pod restarts. Messages already delivered are
+  still being processed, and one on its last attempt is lost if the index closes
+  first. So before the upgrade, watch `num_ack_pending` in
+  `nats consumer info index-events indexer-consumer --json` until it is 0 or has
+  not changed for the consumer's ack wait. It can stay above 0, because messages
+  waiting for a retry are still counted; those keep their remaining attempts. If
+  the pause might end before the upgrade does, pause again. Once the Job log
+  reports the index open, run
+  `nats consumer resume index-events indexer-consumer`; otherwise it resumes when
+  the 30 minutes end. Index updates are delayed while it is paused, and request/reply publishers still get errors and must retry. Do not scale the
   indexer to zero instead: its pods can also serve access checks.
 - **Check for lost updates:** after the index reopens, search the indexer logs
   for `JetStream message exhausted delivery attempts` since the Job started. Each
