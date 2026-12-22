@@ -6,6 +6,7 @@ package scripts
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -702,6 +703,8 @@ func TestNameFoldingChart(t *testing.T) {
 		require.Contains(t, document, "name: fixture-name-folding\n")
 		require.Contains(t, document, `"helm.sh/hook": pre-install,pre-upgrade`)
 		require.Contains(t, document, `"helm.sh/hook-weight": "3"`)
+		require.Contains(t, document, "\"helm.sh/hook-delete-policy\": before-hook-creation\n", "the finished Job keeps the task ID in its log")
+		require.Contains(t, document, "ttlSecondsAfterFinished: 86400\n")
 		require.Contains(t, document, "automountServiceAccountToken: false")
 		require.Contains(t, document, "activeDeadlineSeconds: 260\n")
 		require.Contains(t, document, `oscurl() { curl "$@"; }`)
@@ -764,6 +767,7 @@ type fakeNameFoldingIndex struct {
 	closed       bool
 	analyzer     bool
 	failSettings bool
+	runningTask  string // description of a running by-query task, if any
 	onSettings   func()
 	requests     []string
 }
@@ -794,6 +798,10 @@ func (f *fakeNameFoldingIndex) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		f.analyzer = true
 	case "/fixture/_open":
 		f.closed = false
+	case "/_tasks":
+		if f.runningTask != "" {
+			body = fmt.Sprintf(`{"nodes":{"n":{"tasks":{"n:1":{"description":%q}}}}}`, f.runningTask)
+		}
 	}
 	_, _ = io.WriteString(w, body)
 }
@@ -819,7 +827,8 @@ func TestNameFoldingMigrationScript(t *testing.T) {
 	}
 	const (
 		get, closeIndex, settings, open = "GET /fixture", "POST /fixture/_close", "PUT /fixture/_settings", "POST /fixture/_open"
-		health, mapping, backfill       = "GET /_cluster/health/fixture", "PUT /fixture/_mapping", "POST /fixture/_update_by_query"
+		health, mapping                 = "GET /_cluster/health/fixture", "PUT /fixture/_mapping"
+		tasks, backfill                 = "GET /_tasks", "POST /fixture/_update_by_query"
 	)
 	command := func(t *testing.T, index *fakeNameFoldingIndex) *exec.Cmd {
 		t.Helper()
@@ -853,13 +862,13 @@ func TestNameFoldingMigrationScript(t *testing.T) {
 		output, err := command(t, index).CombinedOutput()
 		require.NoError(t, err, "%s", output)
 		requests, closed := index.observed()
-		require.Equal(t, []string{get, closeIndex, settings, open, health, mapping, backfill}, requests)
+		require.Equal(t, []string{get, closeIndex, settings, open, health, mapping, tasks, backfill}, requests)
 		require.False(t, closed)
 
 		output, err = command(t, index).CombinedOutput()
 		require.NoError(t, err, "%s", output)
 		requests, closed = index.observed()
-		require.Equal(t, []string{get, open, health, mapping, backfill}, requests)
+		require.Equal(t, []string{get, open, health, mapping, tasks, backfill}, requests)
 		require.False(t, closed)
 	})
 
@@ -868,8 +877,24 @@ func TestNameFoldingMigrationScript(t *testing.T) {
 		output, err := command(t, index).CombinedOutput()
 		require.NoError(t, err, "%s", output)
 		requests, closed := index.observed()
-		require.Equal(t, []string{get, open, health, mapping, backfill}, requests)
+		require.Equal(t, []string{get, open, health, mapping, tasks, backfill}, requests)
 		require.False(t, closed)
+	})
+
+	t.Run("starts a backfill only when none is running on the index", func(t *testing.T) {
+		for description, want := range map[string][]string{
+			"update-by-query [fixture]":       {get, open, health, mapping, tasks},
+			"update-by-query [fixture-other]": {get, open, health, mapping, tasks, backfill},
+			"delete-by-query [fixture]":       {get, open, health, mapping, tasks, backfill},
+		} {
+			index := &fakeNameFoldingIndex{analyzer: true, runningTask: description}
+			output, err := command(t, index).CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			requests, closed := index.observed()
+			require.Equal(t, want, requests, description)
+			require.False(t, closed)
+			require.NotContains(t, string(output), description, "the log never repeats task descriptions")
+		}
 	})
 
 	t.Run("reopens after a failed settings update", func(t *testing.T) {

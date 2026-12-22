@@ -10,10 +10,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
   annotations:
     "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    # Keep the finished Job: its log is the only record of the backfill task ID.
+    "helm.sh/hook-delete-policy": before-hook-creation
     "helm.sh/hook-weight": "3"
 spec:
-  ttlSecondsAfterFinished: {{ $job.ttlSecondsAfterFinished }}
+  # 24h to read the task ID, unless the next run replaces the Job sooner.
+  ttlSecondsAfterFinished: 86400
   backoffLimit: {{ $job.backoffLimit }}
   {{- if $job.activeDeadlineSeconds }}
   activeDeadlineSeconds: {{ include "lfx-v2-indexer-service.jobActiveDeadlineSeconds" (dict "root" . "job" $job) }}
@@ -61,7 +63,7 @@ spec:
               OPENSEARCH_URL="{{ .Values.opensearch.url | trimSuffix "/" }}"
               INDEX_NAME="{{ .Values.opensearch.index }}"
               URL="${OPENSEARCH_URL}/${INDEX_NAME}"
-              # One attempt is bounded to 230s (8 x 10s of readiness checks plus the
+              # One attempt is bounded to 240s (8 x 10s of readiness checks plus the
               # request limits below), within activeDeadlineSeconds (260s).
               for i in $(seq 1 8); do
                 CODE=$(oscurl -s --connect-timeout 5 --max-time 5 -o /dev/null -w '%{http_code}' --head "${URL}") || CODE=000
@@ -104,6 +106,17 @@ spec:
 
               oscurl -sf --connect-timeout 5 --max-time 20 -X PUT "${URL}/_mapping" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-mapping.json -o /dev/null
               echo 'Applied the name_and_aliases.folded mapping'
+
+              # A second backfill would rewrite the same documents and double the
+              # load, so leave a running one alone. Never print the response: task
+              # descriptions can contain other callers' scripts.
+              RUNNING=$(oscurl -sf --connect-timeout 5 --max-time 10 "${OPENSEARCH_URL}/_tasks?actions=*byquery&detailed=true&filter_path=nodes.*.tasks.*.description")
+              case "${RUNNING}" in
+                *"update-by-query [${INDEX_NAME}]"*)
+                  echo 'A backfill is already running on this index; not starting another'
+                  exit 0
+                  ;;
+              esac
 
               # Backfill only documents still missing the subfield, so a rerun
               # resumes rather than repeats. Print only the task ID, never
