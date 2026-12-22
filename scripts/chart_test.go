@@ -798,6 +798,17 @@ func (f *fakeNameFoldingIndex) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	_, _ = io.WriteString(w, body)
 }
 
+// observed returns the requests recorded since the last call and whether the
+// index is closed. It locks because the script exiting does not order the
+// server goroutines' writes before the test's reads.
+func (f *fakeNameFoldingIndex) observed() ([]string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	requests := f.requests
+	f.requests = nil
+	return requests, f.closed
+}
+
 // TestNameFoldingMigrationScript runs the rendered Job script and checks that
 // every way it can end leaves the index open, and that reruns never close it.
 func TestNameFoldingMigrationScript(t *testing.T) {
@@ -841,29 +852,33 @@ func TestNameFoldingMigrationScript(t *testing.T) {
 		index := &fakeNameFoldingIndex{}
 		output, err := command(t, index).CombinedOutput()
 		require.NoError(t, err, "%s", output)
-		require.Equal(t, []string{get, closeIndex, settings, open, health, mapping, backfill}, index.requests)
-		require.False(t, index.closed)
+		requests, closed := index.observed()
+		require.Equal(t, []string{get, closeIndex, settings, open, health, mapping, backfill}, requests)
+		require.False(t, closed)
 
-		index.requests = nil
 		output, err = command(t, index).CombinedOutput()
 		require.NoError(t, err, "%s", output)
-		require.Equal(t, []string{get, open, health, mapping, backfill}, index.requests)
+		requests, closed = index.observed()
+		require.Equal(t, []string{get, open, health, mapping, backfill}, requests)
+		require.False(t, closed)
 	})
 
 	t.Run("recovers an index left closed with the analyzer", func(t *testing.T) {
 		index := &fakeNameFoldingIndex{closed: true, analyzer: true}
 		output, err := command(t, index).CombinedOutput()
 		require.NoError(t, err, "%s", output)
-		require.Equal(t, []string{get, open, health, mapping, backfill}, index.requests)
-		require.False(t, index.closed)
+		requests, closed := index.observed()
+		require.Equal(t, []string{get, open, health, mapping, backfill}, requests)
+		require.False(t, closed)
 	})
 
 	t.Run("reopens after a failed settings update", func(t *testing.T) {
 		index := &fakeNameFoldingIndex{failSettings: true}
 		output, err := command(t, index).CombinedOutput()
 		require.Error(t, err, "%s", output)
-		require.Equal(t, []string{get, closeIndex, settings, open}, index.requests)
-		require.False(t, index.closed)
+		requests, closed := index.observed()
+		require.Equal(t, []string{get, closeIndex, settings, open}, requests)
+		require.False(t, closed)
 	})
 
 	t.Run("reopens when terminated while closed", func(t *testing.T) {
@@ -881,7 +896,8 @@ func TestNameFoldingMigrationScript(t *testing.T) {
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 		close(release)
 		require.Error(t, cmd.Wait())
-		require.Equal(t, []string{get, closeIndex, settings, open}, index.requests)
-		require.False(t, index.closed)
+		requests, closed := index.observed()
+		require.Equal(t, []string{get, closeIndex, settings, open}, requests)
+		require.False(t, closed)
 	})
 }
