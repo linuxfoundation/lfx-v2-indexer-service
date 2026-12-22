@@ -109,6 +109,22 @@ opensearch:
   # before audited ingestion. Disabled until the audited rollout is approved.
   auditProjectionMappingJob:
     enabled: false
+  # Add the accent-folded name_and_aliases.folded subfield to an existing
+  # current-resource index, so "Kiripolsky" finds "Kiripolský" (new indexes get
+  # it from the create-index body). The Job is idempotent: it adds the
+  # name_folding analyzer only when missing, which needs a brief _close/_open
+  # of the index, opens the index on every run, then puts the
+  # mapping and starts an asynchronous _update_by_query that rewrites only
+  # documents still missing the subfield. While the index is closed, searches
+  # fail and index writes are rejected. Rejected messages are retried at most
+  # four times within ~15s and can then be lost, so check for exhausted
+  # deliveries afterwards. See docs/indexer-contract.md for that step, for
+  # monitoring and recovery, and for the extra cluster and index permissions
+  # the setup identity needs under fine-grained access control.
+  nameFoldingMigrationJob:
+    enabled: false
+    # backfillRequestsPerSecond throttles the backfill (requests_per_second).
+    backfillRequestsPerSecond: 1000
   # timeout is the ResponseHeaderTimeout for direct (non-batched) OpenSearch
   # requests — covers time waiting for the first response byte; body reads
   # are not bounded there. BatchIndexer flushes apply it as an end-to-end
@@ -145,7 +161,7 @@ opensearch:
     usernameKey: username
     passwordKey: password
     # Separate existing Secret with index-admin privileges for the history,
-    # audit-deliveries, and audited projection-mapping setup Jobs. The
+    # audit-deliveries, audited projection-mapping, and name-folding setup Jobs. The
     # current-resource index Job also prefers it over existingSecret when set.
     # The app's existingSecret should have indexer writer/read-back privileges,
     # not index-admin privileges. It may be the same Secret as existingSecret

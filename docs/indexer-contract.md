@@ -273,7 +273,7 @@ document. The stored `object_ref` and resource ID remain unchanged.
 | `object_id` | `IndexingConfig.ObjectID` | UUID lookup |
 | `parent_refs` | `IndexingConfig.ParentRefs` | Hierarchy navigation |
 | `sort_name` | `IndexingConfig.SortName` | Sorting results |
-| `name_and_aliases` | `IndexingConfig.NameAndAliases` | Typeahead search field |
+| `name_and_aliases` | `IndexingConfig.NameAndAliases` | Typeahead search field; its `name_and_aliases.folded` subfield (`name_folding` analyzer: `standard` tokenizer, `lowercase`, combining-accent removal, `asciifolding`) makes name search ignore accents |
 | `tags` | top-level envelope `Tags` plus `IndexingConfig.Tags` | Exact-match filtering |
 | `fulltext` | `IndexingConfig.Fulltext` | Free-text search blob |
 | `contacts` | `IndexingConfig.Contacts` | Contact search/display metadata |
@@ -742,6 +742,104 @@ case types.Drop:
     // drop the row and alert; err carries the reply
 }
 ```
+
+## Accent-insensitive name search migration
+
+New `resources` indexes get the `name_folding` analyzer and the
+`name_and_aliases.folded` subfield from the create-index body
+(`files/opensearch-resources-index.json.tpl`). An existing index gets them from
+the `<release>-name-folding` pre-install/pre-upgrade hook Job (weight 3, after
+index creation and the audit mapping), enabled per environment with
+`opensearch.nameFoldingMigrationJob.enabled: true`. The analyzer and mapping
+live in `files/opensearch-name-folding-settings.json` and
+`files/opensearch-name-folding-mapping.json`; `TestNameFoldingChart` fails if
+the create-index body drifts from them.
+
+The Job can be rerun safely and runs, in order:
+
+1. **Analyzer.** When `GET <index>` shows no `name_folding` analyzer, it closes
+   the index and adds the analyzer with `PUT <index>/_settings`. Once the
+   analyzer exists, reruns never close the index.
+2. **Open.** Every run opens the index and waits for yellow health, so a rerun
+   recovers an index that an interrupted run left closed. A shell trap also
+   reopens it when a step fails or the Job is terminated.
+3. **Mapping.** `PUT <index>/_mapping` adds `name_and_aliases.folded`.
+4. **Backfill.** An asynchronous `_update_by_query`
+   (`conflicts=proceed`, `slices=auto`, throttled by
+   `opensearch.nameFoldingMigrationJob.backfillRequestsPerSecond`, default
+   1000) rewrites only documents that have `name_and_aliases` but no
+   `name_and_aliases.folded`. The Job log prints only the task ID. The
+   task carries the `X-Opaque-Id` header `name-folding-backfill-<index>`. While
+   a task with that tag is running, the Job succeeds without starting another.
+
+**While the index is closed**, searches fail and index writes are rejected.
+Core-NATS request/reply indexing returns errors to its publishers. JetStream
+messages are NAKed and retried, but only within the normal limit of 5 delivery
+attempts in at most ~15 seconds. The delays are random, so a message can run out
+of attempts in a window of a few seconds, and its change then stays missing from
+the index until it is published again. Pausing the consumer first avoids this (see
+**Pause the consumer** below).
+
+On a domain with fine-grained access control, the setup identity needs these
+permissions. OpenSearch checks the first group as cluster permissions, so
+granting them on the index has no effect:
+
+- **Cluster:** `cluster:monitor/health`, `cluster:monitor/tasks/lists`,
+  `indices:data/read/scroll*` and `indices:data/write/bulk`
+- **Index:** `indices:admin/get`, `indices:admin/mapping/put`,
+  `indices:admin/close*`, `indices:admin/open`, `indices:admin/settings/update`,
+  `indices:data/write/update/byquery`, `indices:admin/shards/search_shards`, and
+  search and write access to documents (for example the `crud` action group)
+
+Without `indices:admin/shards/search_shards`, which `slices=auto` uses, the Job
+succeeds but its backfill task fails straight away.
+
+The operator running the task calls below needs the cluster permissions
+`cluster:monitor/tasks/lists`, `cluster:monitor/task/get` and
+`cluster:admin/tasks/cancel`.
+
+Operating it:
+
+- **Pause the consumer:** required in prod for the run that adds the analyzer,
+  optional elsewhere. Before the upgrade, run
+  `nats consumer pause index-events indexer-consumer 30m` (NATS 2.11 or later).
+  JetStream messages then wait in the stream without using delivery attempts, and
+  the consumer stays paused if a pod restarts. Messages already delivered are
+  still being processed, and one on its last attempt is lost if the index closes
+  first. So before the upgrade, watch `num_ack_pending` in
+  `nats consumer info index-events indexer-consumer --json` until it is 0 or has
+  not changed for the consumer's ack wait. It can stay above 0, because messages
+  waiting for a retry are still counted; those keep their remaining attempts. If
+  the pause might end before the upgrade does, pause again. Once the Job log
+  reports the index open, run
+  `nats consumer resume index-events indexer-consumer`; otherwise it resumes when
+  the 30 minutes end. Index updates are delayed while it is paused, and request/reply publishers still get errors and must retry. Do not scale the
+  indexer to zero instead: its pods can also serve access checks.
+- **Check for lost updates:** after the index reopens, search the indexer logs
+  for `JetStream message exhausted delivery attempts` since the Job started. Each
+  entry has the subject and `stream_sequence`; the message stays in the
+  `index-events` stream for up to 24 hours. Have the owning service republish the
+  affected resources.
+- **Find the task:** read the task ID from
+  `kubectl logs job/<release>-name-folding`. The finished Job is kept for 24 hours
+  or until the next run replaces it, so save the ID. List running backfills with
+  `GET _tasks?actions=*byquery&detailed`; finished ones are not listed there.
+- **Monitor:** `GET _tasks/<task-id>` until `completed: true`; check both the
+  top-level `error` and the `response.failures` array. A count of documents still
+  to backfill:
+  `GET <index>/_count` with
+  `{"query":{"bool":{"filter":[{"exists":{"field":"name_and_aliases"}}],"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]}}}`.
+- **Cancel:** `POST _tasks/<task-id>/_cancel`. Rerunning the Job (another
+  `helm upgrade`, or the same `_update_by_query` by hand) resumes, because it
+  only selects documents still missing the subfield.
+- **Recover a closed index:** rerun the Job, or `POST <index>/_open` and then
+  `GET _cluster/health/<index>?wait_for_status=yellow&timeout=60s`. Then check for
+  lost updates as above.
+- **Rollout:** dev first, then staging and prod once the indexer chart and
+  the query-service release carrying the folded fields are deployed there;
+  enable prod in a low-traffic window. The query service may deploy before the
+  migration: querying the folded fields on an index without them returns the
+  original-field matches without an error.
 
 ## Schema Evolution Policy
 

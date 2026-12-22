@@ -1,0 +1,10 @@
+{
+  "properties": {
+    "name_and_aliases": {
+      "type": "search_as_you_type",
+      "fields": {
+        "folded": { "type": "search_as_you_type", "analyzer": "name_folding" }
+      }
+    }
+  }
+}

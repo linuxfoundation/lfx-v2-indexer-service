@@ -3,7 +3,23 @@
     "index": {
       "number_of_shards": {{ .Values.opensearch.indexingJob.numberOfShards }},
       "number_of_replicas": {{ .Values.opensearch.indexingJob.numberOfReplicas }},
-      "refresh_interval": "1s"
+      "refresh_interval": "1s",
+      "analysis": {
+        "filter": {
+          "strip_combining_accents": {
+            "type": "pattern_replace",
+            "pattern": "[\\u0300-\\u036f]",
+            "replacement": ""
+          }
+        },
+        "analyzer": {
+          "name_folding": {
+            "type": "custom",
+            "tokenizer": "standard",
+            "filter": ["lowercase", "strip_combining_accents", "asciifolding"]
+          }
+        }
+      }
     }
   },
   "mappings": {
@@ -13,7 +29,12 @@
       "object_id": { "type": "keyword" },
       "parent_refs": { "type": "keyword" },
       "sort_name": { "type": "keyword" },
-      "name_and_aliases": { "type": "search_as_you_type" },
+      "name_and_aliases": {
+        "type": "search_as_you_type",
+        "fields": {
+          "folded": { "type": "search_as_you_type", "analyzer": "name_folding" }
+        }
+      },
       "tags": { "type": "keyword" },
       "public": { "type": "boolean" },
       "access_check_query": {
