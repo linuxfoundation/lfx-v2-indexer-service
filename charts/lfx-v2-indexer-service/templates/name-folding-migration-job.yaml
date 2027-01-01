@@ -1,0 +1,130 @@
+# Copyright The Linux Foundation and each contributor to LFX.
+# SPDX-License-Identifier: MIT
+{{- if .Values.opensearch.nameFoldingMigrationJob.enabled }}
+{{- $job := .Values.opensearch.indexingJob }}
+{{- $migration := .Values.opensearch.nameFoldingMigrationJob }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-name-folding" .Release.Name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    # Keep the finished Job: its log is the only record of the backfill task ID.
+    "helm.sh/hook-delete-policy": before-hook-creation
+    "helm.sh/hook-weight": "3"
+spec:
+  # 24h to read the task ID, unless the next run replaces the Job sooner.
+  ttlSecondsAfterFinished: 86400
+  backoffLimit: {{ $job.backoffLimit }}
+  {{- if $job.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ include "lfx-v2-indexer-service.jobActiveDeadlineSeconds" (dict "root" . "job" $job) }}
+  {{- end }}
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: {{ $job.restartPolicy }}
+      # The shell runs its reopen trap only after the current request returns (up
+      # to 20s), and the reopen itself can take 20s, so allow more than the 30s default.
+      terminationGracePeriodSeconds: 60
+      {{- include "lfx-v2-indexer-service.jobServiceAccount" . | nindent 6 }}
+      containers:
+        - name: migrate-name-folding
+          image: {{ $job.image.repository }}:{{ $job.image.tag }}
+          imagePullPolicy: {{ $job.image.pullPolicy }}
+          {{- with $job.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.opensearch.auth.enabled }}
+          {{- $secretName := required "opensearch.auth.provisioningSecret is required for the name-folding migration" .Values.opensearch.auth.provisioningSecret }}
+          env:
+            - name: OPENSEARCH_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ default "username" .Values.opensearch.auth.provisioningUsernameKey | quote }}
+            - name: OPENSEARCH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ default "password" .Values.opensearch.auth.provisioningPasswordKey | quote }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              {{- include "lfx-v2-indexer-service.oscurl" . | nindent 14 }}
+              echo '{{ .Files.Get "files/opensearch-name-folding-settings.json" | b64enc }}' | base64 -d > /tmp/name-folding-settings.json
+              echo '{{ .Files.Get "files/opensearch-name-folding-mapping.json" | b64enc }}' | base64 -d > /tmp/name-folding-mapping.json
+              OPENSEARCH_URL="{{ .Values.opensearch.url | trimSuffix "/" }}"
+              INDEX_NAME="{{ .Values.opensearch.index }}"
+              URL="${OPENSEARCH_URL}/${INDEX_NAME}"
+              # One attempt is bounded to 240s (8 x 10s of readiness checks plus the
+              # request limits below), within activeDeadlineSeconds (260s).
+              for i in $(seq 1 8); do
+                CODE=$(oscurl -s --connect-timeout 5 --max-time 5 -o /dev/null -w '%{http_code}' --head "${URL}") || CODE=000
+                if [ "${CODE}" = '200' ]; then
+                  break
+                fi
+                sleep 5
+              done
+              if [ "${CODE}" != '200' ]; then
+                echo "Current-resource index unavailable (HTTP ${CODE})"
+                exit 1
+              fi
+
+              # Adding an analyzer to an existing index needs it closed. Skip
+              # the close entirely once the analyzer exists, so reruns never
+              # take the index offline. GET <index> (indices:admin/get) is used
+              # rather than GET <index>/_settings to need no extra permission.
+              ANALYZER=$(oscurl -sf --connect-timeout 5 --max-time 10 "${URL}?filter_path=*.settings.index.analysis.analyzer.name_folding")
+              # Reopen the index however the next steps end, including a failed
+              # settings update or the Job being terminated.
+              reopen() { oscurl -s --connect-timeout 5 --max-time 20 -X POST "${URL}/_open" -o /dev/null || true; }
+              trap reopen EXIT
+              trap 'exit 1' INT TERM
+              case "${ANALYZER}" in
+                *name_folding*)
+                  echo 'name_folding analyzer already present'
+                  ;;
+                *)
+                  oscurl -sf --connect-timeout 5 --max-time 20 -X POST "${URL}/_close" -o /dev/null
+                  echo "Closed index '${INDEX_NAME}' to add the name_folding analyzer"
+                  oscurl -sf --connect-timeout 5 --max-time 20 -X PUT "${URL}/_settings" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-settings.json -o /dev/null
+                  ;;
+              esac
+              # Open on every run: an earlier attempt may have added the analyzer
+              # and died before reopening. This does nothing to an open index.
+              oscurl -sf --connect-timeout 5 --max-time 20 -X POST "${URL}/_open" -o /dev/null
+              trap - EXIT INT TERM
+              oscurl -sf --connect-timeout 5 --max-time 40 "${OPENSEARCH_URL}/_cluster/health/${INDEX_NAME}?wait_for_status=yellow&timeout=30s" -o /dev/null
+              echo "Index '${INDEX_NAME}' is open with the name_folding analyzer"
+
+              oscurl -sf --connect-timeout 5 --max-time 20 -X PUT "${URL}/_mapping" -H 'Content-Type: application/json' --data-binary @/tmp/name-folding-mapping.json -o /dev/null
+              echo 'Applied the name_and_aliases.folded mapping'
+
+              # A second backfill would rewrite the same documents and double the
+              # load, so leave a running one alone. The X-Opaque-Id tag tells it
+              # apart from any other by-query task on the index.
+              BACKFILL_TAG="name-folding-backfill-${INDEX_NAME}"
+              RUNNING=$(oscurl -sf --connect-timeout 5 --max-time 10 "${OPENSEARCH_URL}/_tasks?actions=*byquery&detailed=true&filter_path=nodes.*.tasks.*.headers")
+              case "${RUNNING}" in
+                *"\"${BACKFILL_TAG}\""*)
+                  echo 'A backfill is already running on this index; not starting another'
+                  exit 0
+                  ;;
+              esac
+
+              # Backfill only documents still missing the subfield, so a rerun
+              # resumes rather than repeats. Print only the task ID, never
+              # document content.
+              TASK=$(oscurl -sf --connect-timeout 5 --max-time 20 -X POST \
+                "${URL}/_update_by_query?conflicts=proceed&wait_for_completion=false&slices=auto&requests_per_second={{ $migration.backfillRequestsPerSecond }}&filter_path=task" \
+                -H 'Content-Type: application/json' -H "X-Opaque-Id: ${BACKFILL_TAG}" \
+                -d '{"query":{"bool":{"filter":[{"exists":{"field":"name_and_aliases"}}],"must_not":[{"exists":{"field":"name_and_aliases.folded"}}]}}}')
+              echo "Started the name_and_aliases.folded backfill: ${TASK}"
+{{- end }}
